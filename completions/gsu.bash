@@ -7,7 +7,7 @@ _gsu_completions() {
   local prev="${COMP_WORDS[COMP_CWORD-1]}"
   local cmd="${COMP_WORDS[1]}"
 
-  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove credential local local-clear export import update version completions help"
+  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential local local-clear export import update version completions help"
   local user_keys; user_keys=$(gsu _keys 2>/dev/null | tr '\n' ' ')
   local services="github gitlab bitbucket azure"
 
@@ -26,6 +26,8 @@ _gsu_completions() {
         COMPREPLY=($(compgen -W "$user_keys" -- "$cur")) ;;
       completions)
         COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
+      migrate-tokens)
+        COMPREPLY=($(compgen -W "--legacy" -- "$cur")) ;;
       export|import)
         COMPREPLY=($(compgen -f -- "$cur")) ;;
       credential)

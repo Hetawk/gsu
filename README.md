@@ -8,12 +8,15 @@
 ## Features
 
 - **One command to switch**: `gsu hetawk` — switch identity and use its saved Git tokens
+- **Secure token storage**: secrets use macOS Keychain, Windows Credential Locker,
+  or Linux Secret Service/KWallet; GSU never falls back to plaintext storage
 - **Multi-service tokens**: GitHub, GitLab, Bitbucket, Azure DevOps
 - **Per-repo identity**: `gsu local work` overrides global config for one repo
 - **Tab completion**: Zsh, Bash, and Fish supported
 - **Self-updating**: `gsu update` pulls the latest version from GitHub
-- **Auto-migration**: detects and imports your existing `git-users.conf`
-- **Portable**: single-file script, no dependencies beyond `bash` and `git`
+- **Safe migration**: imports legacy profiles without copying plaintext secrets
+- **Portable**: profile switching needs only Bash and Git; token operations also
+  require Python 3, `keyring`, and a supported OS credential store
 
 ---
 
@@ -131,27 +134,53 @@ gsu remove hetawk                    # remove a user
 
 ### Token management
 
-Tokens are stored locally and used by Git for HTTPS operations when their GSU
-profile is active. Saving a token configures GSU as the first Git credential
-helper for that service; existing credential helpers remain as fallbacks.
+Tokens are stored in the operating system's credential store and used by Git
+for HTTPS operations when their GSU profile is active. `users.conf` contains
+profile metadata and token labels only. Saving a token configures GSU as the
+first Git credential helper for that service; existing credential helpers remain as fallbacks.
 Switching to a profile also configures helpers for any tokens already saved
 there. To configure all supported service hosts manually, run
 `gsu credential install`; add a service argument to configure just one host.
 
+Install the `keyring` dependency in GSU's standard virtual environment. GSU
+automatically checks this path before the system Python interpreters:
+
+```bash
+# macOS/Linux/WSL
+python3 -m venv "$HOME/.local/share/gsu/keyring-venv"
+"$HOME/.local/share/gsu/keyring-venv/bin/python" -m pip install 'keyring>=25,<27'
+
+# Windows Git Bash (Windows Python)
+py -3 -m venv "$HOME/.local/share/gsu/keyring-venv"
+"$HOME/.local/share/gsu/keyring-venv/Scripts/python.exe" -m pip install 'keyring>=25,<27'
+```
+
+Alternatively install from the repository with `python3 -m pip install -r
+requirements-keyring.txt` in an environment that permits user package
+installation. If you use a different Python environment, set `GSU_PYTHON` to
+its interpreter. On Linux, a Secret Service or KWallet session must be
+available. Headless Linux systems without one can still switch Git identities,
+but token operations fail clearly rather than saving secrets in plain text.
+WSL uses its own Linux keyring; Windows Git Bash uses the Windows credential
+store when it runs with Windows Python.
+
 ```bash
 gsu token hetawk github              # set GitHub token (interactive)
-gsu token hetawk github ghp_xxx      # set directly
 gsu tokens hetawk                    # view/manage all tokens
 gsu token-remove hetawk github work  # remove the 'work' label token
 gsu credential install github        # enable GSU Git credentials for GitHub
 ```
 
-**Named tokens** — one user, multiple tokens:
+The interactive prompt accepts the token without putting it in shell history.
+Avoid supplying token values as command-line arguments; GSU warns when this is
+done because the shell or process tools may retain arguments.
+
+**Named tokens** — one user, multiple tokens. Enter the label at the prompt:
 
 ```bash
-# Label format:  label=token
-gsu token hetawk github personal=ghp_token1
-gsu token hetawk github work=ghp_token2
+gsu token hetawk github
+# Token label [personal]: work
+# Token (Enter to skip): <hidden input>
 ```
 
 When multiple tokens are saved for a service, GSU uses the `personal` token if
@@ -182,7 +211,26 @@ gsu export ~/gsu-backup.conf        # save to file
 gsu import ~/gsu-backup.conf        # import users from file
 ```
 
-> **Note:** exported files have token values masked (`****`). They are safe to commit or share. Re-add real tokens after import with `gsu token`.
+> **Note:** exported files never contain token values. They are safe to commit or share. Imports reject plaintext token values, and masked exports do not transfer secrets; re-enter tokens with `gsu token`.
+
+### Migrating existing plaintext tokens
+
+Move current GSU profile tokens into the operating system's secure store:
+
+```bash
+gsu migrate-tokens
+```
+
+For the legacy `~/.config/git-users.conf` file, explicitly migrate it with:
+
+```bash
+gsu migrate-tokens --legacy
+```
+
+GSU verifies each token in the keyring before replacing plaintext values with
+labels. If a keyring operation fails, the source file is left unchanged and GSU
+reports the failure. Keep the keyring available to the OS account that runs
+Git; secrets are not synchronized by exporting or copying `users.conf`.
 
 ### Self-update
 
@@ -210,23 +258,20 @@ Config is stored in `~/.config/gsu/`:
 
 ```
 ~/.config/gsu/
-├── users.conf      ← user profiles and tokens
+├── users.conf      ← user profiles and token labels (mode 600)
 └── current         ← active user key
 ```
 
 ### `users.conf` format
 
 ```
-# KEY|NAME|EMAIL|GITHUB_TOKENS|GITLAB_TOKENS|BITBUCKET_TOKENS|AZURE_TOKENS
-hetawk|Enoch Kwateh Dongbo|enoch@gmail.com|personal=ghp_xxx|||
-work|Work Identity|me@work.com|personal=ghp_yyy,ci=ghp_zzz|||
+# KEY|NAME|EMAIL|GITHUB_LABELS|GITLAB_LABELS|BITBUCKET_LABELS|AZURE_LABELS
+hetawk|Enoch Kwateh Dongbo|enoch@gmail.com|personal=,work=|||
 ```
 
-> ⚠️ **Security:** tokens are stored in plain text.  
-> Protect the file: `chmod 600 ~/.config/gsu/users.conf`  
-> For production environments, prefer your system's credential manager (GCM, osxkeychain).
-> Git receives the selected token through Git's credential-helper protocol;
-> GSU does not print it during normal commands.
+The config directory is mode `700` and `users.conf` is mode `600`. Token values
+are stored separately in the native OS keyring and are never exported. Git
+receives a selected token through Git's credential-helper protocol.
 
 ### Environment variables
 
@@ -234,6 +279,7 @@ work|Work Identity|me@work.com|personal=ghp_yyy,ci=ghp_zzz|||
 | ----------------- | --------------- | ------------------------------------ |
 | `GSU_CONFIG_DIR`  | `~/.config/gsu` | Config directory                     |
 | `GSU_INSTALL_DIR` | `~/.local/bin`  | Binary install location              |
+| `GSU_PYTHON`      | `python3`/`python` | Python interpreter with `keyring` |
 | `NO_COLOR`        | `0`             | Set to `1` to disable colored output |
 
 ---
@@ -247,7 +293,10 @@ If you used `git-switch-user` / `git-setup` previously, your data lives in:
 ~/.config/git-current-user
 ```
 
-**gsu auto-detects and migrates these on first run.** Nothing to do manually.
+On first run, GSU imports legacy profiles automatically when the current
+profile file is empty and the legacy file contains no plaintext tokens. If
+plaintext tokens are present, run `gsu migrate-tokens --legacy`; GSU does not
+automatically copy plaintext secrets.
 
 ---
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  gsu — Git Switch User  v1.1.0
+#  gsu — Git Switch User  v1.3.0
 #  Manage and switch between multiple Git identities
 #  https://github.com/hetawk/gsu
 #
@@ -8,12 +8,13 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.2.0"
+GSU_VERSION="1.3.0"
 GSU_REPO="hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
 GSU_CURRENT_FILE="$GSU_CONFIG_DIR/current"
 GSU_INSTALL_DIR="${GSU_INSTALL_DIR:-$HOME/.local/bin}"
+GSU_KEYRING_SERVICE="gsu.tokens.v1"
 
 # ── Colors ────────────────────────────────────────────────────────────────────
 if [[ -t 1 ]] && [[ "${NO_COLOR:-}" != "1" ]]; then
@@ -34,26 +35,23 @@ die()  { err "$*"; exit 1; }
 
 # ── Config helpers ────────────────────────────────────────────────────────────
 _ensure_config_dir() {
+  umask 077
   mkdir -p "$GSU_CONFIG_DIR"
   if [[ ! -f "$GSU_USERS_FILE" ]]; then
     cat > "$GSU_USERS_FILE" <<'CONF_EOF'
 # gsu — Git Switch User
 # Configuration file: ~/.config/gsu/users.conf
 #
-# Format: KEY|NAME|EMAIL|GITHUB_TOKENS|GITLAB_TOKENS|BITBUCKET_TOKENS|AZURE_TOKENS
-#
-# Token format (per service):
-#   Single token:   personal=ghp_yourtoken
-#   Multiple:       personal=ghp_token1,work=ghp_token2
-#
-# ⚠️  Tokens are stored in plain text. Protect this file:
-#   chmod 600 ~/.config/gsu/users.conf
+# Format: KEY|NAME|EMAIL|GITHUB_LABELS|GITLAB_LABELS|BITBUCKET_LABELS|AZURE_LABELS
 #
 # Example:
-#   mykey|Full Name|you@example.com|personal=ghp_xxx|||
+#   mykey|Full Name|you@example.com|personal=,work=|||
 CONF_EOF
-    chmod 600 "$GSU_USERS_FILE"
   fi
+  chmod 700 "$GSU_CONFIG_DIR" ||
+    die "Could not restrict permissions on $GSU_CONFIG_DIR."
+  chmod 600 "$GSU_USERS_FILE" ||
+    die "Could not restrict permissions on $GSU_USERS_FILE."
 }
 
 # Migrate from legacy ~/.config/git-users.conf (one-time)
@@ -72,9 +70,37 @@ _migrate_legacy() {
   new_count=$(grep -cEv '^#|^[[:space:]]*$' "$GSU_USERS_FILE" 2>/dev/null) || new_count=0
 
   if [[ "$old_count" -gt 0 && "$new_count" -eq 0 ]]; then
+    if _file_has_plaintext_tokens "$old_users"; then
+      warn "Legacy plaintext tokens found in $old_users."
+      info "Run 'gsu migrate-tokens --legacy' to move them into the OS keyring."
+      return 0
+    fi
     info "Migrating $old_count user(s) from legacy git-users.conf..."
-    grep -v '^#' "$old_users" | grep -v '^[[:space:]]*$' >> "$GSU_USERS_FILE"
-    [[ -f "$old_current" ]] && cp "$old_current" "$GSU_CURRENT_FILE"
+    local sanitized tmp
+    sanitized=$(mktemp "$GSU_CONFIG_DIR/.legacy.XXXXXX") || return 1
+    tmp=$(mktemp "$GSU_CONFIG_DIR/.users.conf.XXXXXX") || {
+      rm -f "$sanitized"
+      return 1
+    }
+    chmod 600 "$sanitized" "$tmp" || {
+      rm -f "$sanitized" "$tmp"
+      return 1
+    }
+    if ! _sanitize_token_file_to "$old_users" "$sanitized"; then
+      rm -f "$sanitized" "$tmp"
+      return 1
+    fi
+    cat "$GSU_USERS_FILE" > "$tmp"
+    grep -v '^#' "$sanitized" | grep -v '^[[:space:]]*$' >> "$tmp"
+    if ! mv "$tmp" "$GSU_USERS_FILE"; then
+      rm -f "$sanitized" "$tmp"
+      return 1
+    fi
+    rm -f "$sanitized"
+    if [[ -f "$old_current" ]]; then
+      local legacy_key; legacy_key=$(cat "$old_current" | tr -d '[:space:]')
+      _set_current "$legacy_key"
+    fi
     touch "$GSU_CONFIG_DIR/.migrated"
     ok "Migration complete."
     echo
@@ -101,14 +127,17 @@ _get_field() {
 _set_field() {
   local key="$1" fnum="$2" val="$3"
   [[ -f "$GSU_USERS_FILE" ]] || return 1
-  local tmp; tmp=$(mktemp)
-  awk -F'|' -v OFS='|' -v k="$key" -v f="$fnum" -v v="$val" '
+  local tmp; tmp=$(mktemp "$GSU_CONFIG_DIR/.users.conf.XXXXXX") || return 1
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! awk -F'|' -v OFS='|' -v k="$key" -v f="$fnum" -v v="$val" '
     /^#/ || /^[[:space:]]*$/ { print; next }
     $1 == k { $f = v }
     { print }
-  ' "$GSU_USERS_FILE" > "$tmp"
-  cat "$tmp" > "$GSU_USERS_FILE"
-  rm -f "$tmp"
+  ' "$GSU_USERS_FILE" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$GSU_USERS_FILE"
 }
 
 _find_user() {
@@ -125,25 +154,270 @@ _get_current() {
 
 _set_current() {
   echo "$1" > "$GSU_CURRENT_FILE"
+  chmod 600 "$GSU_CURRENT_FILE"
 }
 
-_field_num() {
+_keyring_python() {
+  local candidate python_bin
+  if [[ -n "${GSU_PYTHON:-}" ]]; then
+    python_bin=$(command -v "$GSU_PYTHON" 2>/dev/null) || {
+      err "GSU_PYTHON does not name an executable: $GSU_PYTHON"
+      return 1
+    }
+    if "$python_bin" -c 'import keyring' >/dev/null 2>&1; then
+      printf '%s' "$python_bin"
+      return 0
+    fi
+  else
+    for candidate in \
+      "$HOME/.local/share/gsu/keyring-venv/bin/python" \
+      "$HOME/.local/share/gsu/keyring-venv/Scripts/python.exe" \
+      python3 python; do
+      python_bin=$(command -v "$candidate" 2>/dev/null) || continue
+      if "$python_bin" -c 'import keyring' >/dev/null 2>&1; then
+        printf '%s' "$python_bin"
+        return 0
+      fi
+    done
+  fi
+
+  err "Secure token storage requires Python 3 and the 'keyring' package."
+  case "$(uname -s 2>/dev/null)" in
+    MINGW*|MSYS*|CYGWIN*)
+      info "Install it with: py -3 -m pip install --user 'keyring>=25,<27'"
+      ;;
+    *)
+      info "Install it with: python3 -m pip install --user 'keyring>=25,<27'"
+      ;;
+  esac
+  return 1
+}
+
+_keyring_call() {
+  local operation="$1" key="${2:-}" service="${3:-}" label="${4:-}" secret="${5:-}"
+  local python_bin
+  python_bin=$(_keyring_python) || return 1
+
+  printf '%s' "$secret" | "$python_bin" -c '
+import json
+import platform
+import sys
+
+try:
+    import keyring
+except ImportError:
+    print("GSU requires the Python keyring package.", file=sys.stderr)
+    sys.exit(1)
+
+backend = keyring.get_keyring()
+backend_module = type(backend).__module__
+system = platform.system()
+secure_backend = (
+    (system == "Darwin" and backend_module == "keyring.backends.macOS")
+    or (system == "Windows" and backend_module == "keyring.backends.Windows")
+    or (
+        system == "Linux"
+        and backend_module in (
+            "keyring.backends.SecretService",
+            "keyring.backends.kwallet",
+        )
+    )
+)
+if not secure_backend:
+    print(
+        "GSU refused the configured keyring backend {!r}; use macOS Keychain, "
+        "Windows Credential Locker, or a Linux Secret Service/KWallet backend."
+        .format(backend_module),
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+operation, profile, service, label, keyring_service = sys.argv[1:6]
+account = json.dumps([profile, service, label], separators=(",", ":"))
+try:
+    if operation == "check":
+        print(backend_module)
+    elif operation == "get":
+        value = keyring.get_password(keyring_service, account)
+        if value is not None:
+            sys.stdout.write(value)
+    elif operation == "set":
+        value = sys.stdin.buffer.read().decode("utf-8")
+        if not value:
+            print("GSU refused to save an empty token.", file=sys.stderr)
+            sys.exit(1)
+        keyring.set_password(keyring_service, account, value)
+        if keyring.get_password(keyring_service, account) != value:
+            print("GSU could not verify the saved token.", file=sys.stderr)
+            sys.exit(1)
+    elif operation == "delete":
+        if keyring.get_password(keyring_service, account) is not None:
+            keyring.delete_password(keyring_service, account)
+    else:
+        print("GSU received an unsupported keyring operation.", file=sys.stderr)
+        sys.exit(2)
+except keyring.errors.KeyringError as error:
+    print("GSU secure keyring operation failed: {}".format(error), file=sys.stderr)
+    sys.exit(1)
+' "$operation" "$key" "$service" "$label" "$GSU_KEYRING_SERVICE"
+}
+
+_field_has_plaintext() {
+  local entry token
+  while IFS= read -r entry; do
+    if [[ "$entry" == *=* ]]; then
+      token="${entry#*=}"
+    else
+      token="$entry"
+    fi
+    [[ -n "$token" && "$token" != "****" ]] && return 0
+  done < <(printf '%s\n' "$1" | tr ',' '\n')
+  return 1
+}
+
+_field_token_labels() {
+  local entry label
+  while IFS= read -r entry; do
+    [[ "$entry" == *=* ]] || continue
+    label="${entry%%=*}"
+    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    printf '%s\n' "$label"
+  done < <(printf '%s\n' "$1" | tr ',' '\n')
+}
+
+_file_has_plaintext_tokens() {
+  local file="$1" line field
+  local field_num
+  [[ -f "$file" ]] || return 1
+  while IFS= read -r line; do
+    [[ "$line" =~ ^# || -z "${line//[[:space:]]/}" ]] && continue
+    for field_num in 4 5 6 7; do
+      field=$(_get_field "$line" "$field_num")
+      _field_has_plaintext "$field" && return 0
+    done
+  done < "$file"
+  return 1
+}
+
+_sanitize_token_file_to() {
+  local source="$1" destination="$2"
+  awk -F'|' -v OFS='|' '
+    /^#/ || /^[[:space:]]*$/ { print; next }
+    {
+      for (field = 4; field <= 7; field++) {
+        count = split($field, entries, ",")
+        labels = ""
+        for (i = 1; i <= count; i++) {
+          if (entries[i] !~ /=/) {
+            if (entries[i] != "" && entries[i] != "****") {
+              labels = labels (labels == "" ? "" : ",") "personal="
+            }
+            continue
+          }
+          label = substr(entries[i], 1, index(entries[i], "=") - 1)
+          if (label ~ /^[A-Za-z0-9._-]+$/) {
+            labels = labels (labels == "" ? "" : ",") label "="
+          }
+        }
+        $field = labels
+      }
+      print
+    }
+  ' "$source" > "$destination"
+}
+
+_secure_token_file() {
+  local file="$1" line key field entry label token service field_num
+  local i
+  local services=("github" "gitlab" "bitbucket" "azure")
+
+  while IFS= read -r line; do
+    [[ "$line" =~ ^# || -z "${line//[[:space:]]/}" ]] && continue
+    key=$(_get_field "$line" 1)
+    for i in "${!services[@]}"; do
+      field_num=$((i + 4))
+      field=$(_get_field "$line" "$field_num")
+      service="${services[$i]}"
+      while IFS= read -r entry; do
+        if [[ "$entry" == *=* ]]; then
+          label="${entry%%=*}"
+          token="${entry#*=}"
+        else
+          label="personal"
+          token="$entry"
+        fi
+        [[ -n "$token" && "$token" != "****" ]] || continue
+        [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] ||
+          { err "Invalid token label for '$key'/$service; source file was not changed."; return 1; }
+        if ! _keyring_call set "$key" "$service" "$label" "$token"; then
+          err "Could not secure every token; the source file was left unchanged."
+          return 1
+        fi
+      done < <(printf '%s\n' "$field" | tr ',' '\n')
+    done
+  done < "$file"
+
+  local tmp
+  tmp=$(mktemp "$(dirname "$file")/.gsu-tokens.XXXXXX") || return 1
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! _sanitize_token_file_to "$file" "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  if ! mv "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+_delete_user_keyring_tokens() {
+  local key="$1" line="$2" field entry label service i field_num
+  local services=("github" "gitlab" "bitbucket" "azure")
+
+  for i in "${!services[@]}"; do
+    service="${services[$i]}"
+    field_num=$((i + 4))
+    field=$(_get_field "$line" "$field_num")
+    if _field_has_plaintext "$field"; then
+      err "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' first."
+      return 1
+    fi
+    while IFS= read -r entry; do
+      [[ "$entry" == *=* ]] || continue
+      label="${entry%%=*}"
+      [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+      _keyring_call delete "$key" "$service" "$label" || return 1
+    done < <(printf '%s\n' "$field" | tr ',' '\n')
+  done
+}
+
+_service_name() {
   case "$1" in
-    github|gh)    echo 4 ;;
-    gitlab|gl)    echo 5 ;;
-    bitbucket|bb) echo 6 ;;
-    azure|az)     echo 7 ;;
+    github|gh)    echo "github" ;;
+    gitlab|gl)    echo "gitlab" ;;
+    bitbucket|bb) echo "bitbucket" ;;
+    azure|az)     echo "azure" ;;
     *)            die "Unknown service '$1'. Use: github, gitlab, bitbucket, azure" ;;
   esac
 }
 
+_field_num() {
+  local service; service=$(_service_name "$1")
+  case "$service" in
+    github)    echo 4 ;;
+    gitlab)    echo 5 ;;
+    bitbucket) echo 6 ;;
+    azure)     echo 7 ;;
+  esac
+}
+
 _service_host() {
-  case "$1" in
-    github|gh)    echo "github.com" ;;
-    gitlab|gl)    echo "gitlab.com" ;;
-    bitbucket|bb) echo "bitbucket.org" ;;
-    azure|az)     echo "dev.azure.com" ;;
-    *)            die "Unknown service '$1'. Use: github, gitlab, bitbucket, azure" ;;
+  local service; service=$(_service_name "$1")
+  case "$service" in
+    github)    echo "github.com" ;;
+    gitlab)    echo "gitlab.com" ;;
+    bitbucket) echo "bitbucket.org" ;;
+    azure)     echo "dev.azure.com" ;;
   esac
 }
 
@@ -192,30 +466,37 @@ _configure_user_credential_helpers() {
 
   for i in "${!services[@]}"; do
     field=$(_get_field "$line" "${fields[$i]}")
-    if [[ -n "$(_credential_token "$field")" ]]; then
+    if [[ -n "$(_field_token_labels "$field")" ]]; then
       _install_credential_helper "$(_service_host "${services[$i]}")"
     fi
   done
 }
 
 _credential_token() {
-  local field="$1"
-  local label token token_entry first_token=""
+  local key="$1" service="$2" field="$3"
+  local entry label token_entry selected_label="" first_label="" value
 
+  if _field_has_plaintext "$field"; then
+    err "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' before using them."
+    return 2
+  fi
   while IFS= read -r token_entry; do
-    [[ "$token_entry" == *=* ]] || continue
-    label="${token_entry%%=*}"
-    token="${token_entry#*=}"
-    token="${token%$'\r'}"
-    [[ -n "$token" ]] || continue
+    entry="$token_entry"
+    [[ "$entry" == *=* ]] || continue
+    label="${entry%%=*}"
+    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    [[ -n "$first_label" ]] || first_label="$label"
     if [[ "$label" == "personal" ]]; then
-      printf '%s' "$token"
-      return 0
+      selected_label="$label"
+      break
     fi
-    [[ -n "$first_token" ]] || first_token="$token"
   done < <(printf '%s\n' "$field" | tr ',' '\n')
 
-  printf '%s' "$first_token"
+  [[ -n "$selected_label" ]] || selected_label="$first_label"
+  [[ -n "$selected_label" ]] || return 1
+  value=$(_keyring_call get "$key" "$service" "$selected_label") || return $?
+  [[ -n "$value" ]] || return 1
+  printf '%s' "$value"
 }
 
 cmd_credential() {
@@ -246,13 +527,17 @@ cmd_credential() {
         *)             return 0 ;;
       esac
 
-      local current line token field_num
+      local current line token field_num status
       current=$(_get_current)
       [[ -n "$current" ]] || return 0
       line=$(_find_user "$current")
       [[ -n "$line" ]] || return 0
       field_num=$(_field_num "$service")
-      token=$(_credential_token "$(_get_field "$line" "$field_num")")
+      token=$(_credential_token "$current" "$service" "$(_get_field "$line" "$field_num")") || {
+        status=$?
+        [[ "$status" -eq 1 ]] && return 0
+        return "$status"
+      }
       [[ -n "$token" ]] || return 0
 
       if [[ -z "$username" ]]; then
@@ -287,18 +572,26 @@ cmd_credential() {
   esac
 }
 
-# Mask token values for display  (label=abcd1234**** format)
+# Display labels and storage status without token values.
 _mask_tokens_field() {
   local field="$1"
   [[ -z "$field" ]] && return
-  local result=""
-  while IFS='=' read -r lbl tok; do
-    if [[ -n "$tok" ]]; then
-      local masked="${tok:0:8}****"
-      # Don't show real chars if token is too short
-      [[ ${#tok} -le 8 ]] && masked="****"
-      result="${result:+$result, }${lbl}=${masked}"
+  local result="" entry label token status
+  while IFS= read -r entry; do
+    if [[ "$entry" != *=* ]]; then
+      [[ -n "$entry" && "$entry" != "****" ]] &&
+        result="${result:+$result, }legacy plaintext (run gsu migrate-tokens)"
+      continue
     fi
+    label="${entry%%=*}"
+    token="${entry#*=}"
+    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    if [[ -n "$token" && "$token" != "****" ]]; then
+      status="legacy plaintext; run gsu migrate-tokens"
+    else
+      status="OS keyring"
+    fi
+    result="${result:+$result, }${label} (${status})"
   done < <(echo "$field" | tr ',' '\n')
   echo "$result"
 }
@@ -454,7 +747,12 @@ cmd_use() {
 
   local uname; uname=$(_get_field "$line" 2)
   local email; email=$(_get_field "$line" 3)
-  local saved_github_token; saved_github_token=$(_credential_token "$(_get_field "$line" 4)")
+  local github_field; github_field=$(_get_field "$line" 4)
+  local saved_github_token=""; saved_github_token=$(_field_token_labels "$github_field")
+  if _field_has_plaintext "$github_field"; then
+    warn "This profile still has plaintext GitHub tokens; run 'gsu migrate-tokens' before using them."
+    saved_github_token=""
+  fi
 
   git config --global user.name  "$uname"
   git config --global user.email "$email"
@@ -478,7 +776,7 @@ cmd_use() {
     if [[ -z "$saved_github_token" ]]; then
       github_switch_status=$switch_status
     else
-      info "The saved GitHub token will be used for Git operations; the GitHub CLI login was not changed."
+      info "A saved GitHub keyring token can be used for Git operations; the GitHub CLI login was not changed."
     fi
   }
   echo
@@ -547,10 +845,19 @@ cmd_remove() {
   read -r confirm || true
   [[ "$confirm" =~ ^[Yy]$ ]] || { info "Aborted."; echo; return 0; }
 
-  local tmp; tmp=$(mktemp)
-  grep -v "^${key}|" "$GSU_USERS_FILE" > "$tmp"
-  cat "$tmp" > "$GSU_USERS_FILE"
-  rm -f "$tmp"
+  _delete_user_keyring_tokens "$key" "$line" ||
+    die "Could not remove all secure tokens; some may already be deleted, and the profile was left in place."
+
+  local tmp; tmp=$(mktemp "$GSU_CONFIG_DIR/.users.conf.XXXXXX") || return 1
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  if ! awk -F'|' -v k="$key" '/^#/ || /^[[:space:]]*$/ || $1 != k' "$GSU_USERS_FILE" > "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
+  mv "$tmp" "$GSU_USERS_FILE" || {
+    rm -f "$tmp"
+    die "Tokens were removed from the keyring but the user profile could not be removed."
+  }
 
   # Clear current if it was the removed user
   local current; current=$(_get_current)
@@ -612,7 +919,7 @@ cmd_edit() {
 cmd_token() {
   _ensure_config_dir
 
-  local key="${1:-}" service="${2:-}" token="${3:-}"
+  local key="${1:-}" service="${2:-}" token="${3:-}" label=""
 
   if [[ -z "$key" ]]; then
     cmd_list || return 1
@@ -630,51 +937,58 @@ cmd_token() {
     service="${service// /}"
   fi
 
+  service=$(_service_name "$service")
   local fnum; fnum=$(_field_num "$service")
+  local line; line=$(_find_user "$key")
+  local current_val; current_val=$(_get_field "$line" "$fnum")
+  if _field_has_plaintext "$current_val"; then
+    die "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' first."
+  fi
 
   if [[ -z "$token" ]]; then
-    local line; line=$(_find_user "$key")
-    local current_val; current_val=$(_get_field "$line" "$fnum")
-    if [[ -n "$current_val" ]]; then
-      echo
-      info "Existing tokens for $service ($key):"
-      echo "$current_val" | tr ',' '\n' | while IFS='=' read -r lbl tok; do
-        printf "    %-20s %s\n" "$lbl" "${tok:0:8}****"
-      done
-    fi
-    echo
-    echo "  Format tips:"
-    echo "    Plain token:      ${DIM}ghp_yourtoken${NC}    → saved as personal=..."
-    echo "    Named token:      ${DIM}label=ghp_yourtoken${NC}"
-    echo "    Multiple tokens:  ${DIM}label1=token1,label2=token2${NC}"
-    echo
+    local labels; labels=$(_mask_tokens_field "$current_val")
+    [[ -n "$labels" ]] && info "Existing tokens: $labels"
+    printf "Token label [personal]: "
+    read -r label || return 1
+    label="${label:-personal}"
     printf "Token (Enter to skip): "
-    read -rs token; echo
+    read -rs token
+    echo
+  else
+    warn "Tokens supplied as command-line arguments may enter shell history; prefer the interactive prompt."
+    if [[ "$token" == *=* ]]; then
+      label="${token%%=*}"
+      token="${token#*=}"
+    else
+      label="personal"
+    fi
   fi
 
   [[ -z "$token" ]] && { info "Skipped."; return 0; }
+  [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] ||
+    die "Token labels may contain only letters, numbers, '.', '_' and '-'."
 
-  # Ensure label=value format
-  [[ "$token" =~ = ]] || token="personal=$token"
-
-  # Merge token into current field value
-  local label; label="${token%%=*}"
-  local line; line=$(_find_user "$key")
-  local current_val; current_val=$(_get_field "$line" "$fnum")
-
-  if [[ -n "$current_val" ]]; then
-    if echo "$current_val" | grep -qE "(^|,)${label}="; then
-      # Replace
-      # shellcheck disable=SC2001
-      current_val=$(echo "$current_val" | sed "s/${label}=[^,]*/${token}/")
-    else
-      current_val="${current_val},${token}"
-    fi
-  else
-    current_val="$token"
+  if ! _keyring_call set "$key" "$service" "$label" "$token"; then
+    die "Token was not saved; check the OS keyring setup and try again."
   fi
 
-  _set_field "$key" "$fnum" "$current_val"
+  local found_label=0 entry existing_label updated_field=""
+  while IFS= read -r entry; do
+    [[ "$entry" == *=* ]] || continue
+    existing_label="${entry%%=*}"
+    [[ "$existing_label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    [[ "$existing_label" == "$label" ]] && found_label=1
+    [[ "$existing_label" == "$label" ]] && continue
+    updated_field="${updated_field:+$updated_field,}${existing_label}="
+  done < <(printf '%s\n' "$current_val" | tr ',' '\n')
+  if [[ "$found_label" -eq 0 ]]; then
+    updated_field="${updated_field:+$updated_field,}${label}="
+    if ! _set_field "$key" "$fnum" "$updated_field"; then
+      _keyring_call delete "$key" "$service" "$label" >/dev/null 2>&1 || true
+      die "Token was saved securely but its profile metadata could not be updated."
+    fi
+  fi
+
   local host; host=$(_service_host "$service")
   _install_credential_helper "$host"
   info "Git credential helper configured for $host."
@@ -692,36 +1006,39 @@ cmd_token_remove() {
   _user_exists "$key" || die "User '$key' not found."
   [[ -z "$service" ]] && die "Usage: gsu token-remove <key> <service> [label]"
 
+  service=$(_service_name "$service")
   local fnum; fnum=$(_field_num "$service")
   local line; line=$(_find_user "$key")
   local current_val; current_val=$(_get_field "$line" "$fnum")
 
   [[ -z "$current_val" ]] && die "No tokens configured for $service ($key)."
+  _field_has_plaintext "$current_val" &&
+    die "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' first."
 
   if [[ -z "$label" ]]; then
-    info "Tokens for $service ($key):"
-    echo "$current_val" | tr ',' '\n' | while IFS='=' read -r lbl tok; do
-      printf "    %s\n" "$lbl"
-    done
+    info "Secure token labels for $service ($key):"
+    _field_token_labels "$current_val" | sed 's/^/    /'
     printf "Label to remove: "
     read -r label || return 1
   fi
 
-  if echo "$current_val" | grep -qE "(^|,)${label}="; then
-    if [[ "$current_val" =~ ^${label}= ]] && [[ ! "$current_val" =~ , ]]; then
-      current_val=""
-    elif [[ "$current_val" =~ ^${label}=.*,.* ]]; then
-      # shellcheck disable=SC2001
-      current_val=$(echo "$current_val" | sed "s/^${label}=[^,]*,//")
-    else
-      # shellcheck disable=SC2001
-      current_val=$(echo "$current_val" | sed "s/,${label}=[^,]*//")
-    fi
-    _set_field "$key" "$fnum" "$current_val"
-    ok "Removed token '$label' from $service ($key)"
-  else
-    die "Label '$label' not found in $service tokens for $key."
-  fi
+  [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid token label: $label"
+  local found_label=0 entry existing_label updated_field=""
+  while IFS= read -r entry; do
+    [[ "$entry" == *=* ]] || continue
+    existing_label="${entry%%=*}"
+    [[ "$existing_label" == "$label" ]] && found_label=1
+    [[ "$existing_label" == "$label" ]] && continue
+    [[ "$existing_label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    updated_field="${updated_field:+$updated_field,}${existing_label}="
+  done < <(printf '%s\n' "$current_val" | tr ',' '\n')
+  [[ "$found_label" -eq 1 ]] || die "Label '$label' not found in $service tokens for $key."
+
+  _keyring_call delete "$key" "$service" "$label" ||
+    die "Could not remove the token from the OS keyring; profile metadata was left unchanged."
+  _set_field "$key" "$fnum" "$updated_field" ||
+    die "Token was removed from the OS keyring but profile metadata could not be updated."
+  ok "Removed token '$label' from $service ($key)"
 }
 
 cmd_tokens() {
@@ -749,10 +1066,7 @@ cmd_tokens() {
     local fnum="${fnums[$i]}"
     local val; val=$(_get_field "$line" "$fnum")
     if [[ -n "$val" ]]; then
-      echo -e "  ${CYAN}$svc${NC}:"
-      echo "$val" | tr ',' '\n' | while IFS='=' read -r lbl tok; do
-        [[ -n "$tok" ]] && printf "    %-20s %s\n" "$lbl" "${tok:0:8}****"
-      done
+      echo -e "  ${CYAN}$svc${NC}: $(_mask_tokens_field "$val")"
     else
       echo -e "  ${DIM}$svc: (none)${NC}"
     fi
@@ -788,9 +1102,32 @@ cmd_export() {
 "
 
   while IFS= read -r line; do
-    # Mask all token values (replace =value with =****)
-    # shellcheck disable=SC2001
-    content+="$(echo "$line" | sed 's/=[^,|]*/=****/g')
+    local export_line
+    export_line=$(printf '%s\n' "$line" | awk -F'|' -v OFS='|' '
+      /^#/ || /^[[:space:]]*$/ { print; next }
+      {
+        for (field = 4; field <= 7; field++) {
+          count = split($field, entries, ",")
+          masked = ""
+          for (i = 1; i <= count; i++) {
+            if (entries[i] !~ /=/) {
+              if (entries[i] != "" && entries[i] != "****") {
+                masked = masked (masked == "" ? "" : ",") "personal=****"
+              }
+              continue
+            }
+            label = substr(entries[i], 1, index(entries[i], "=") - 1)
+            value = substr(entries[i], index(entries[i], "=") + 1)
+            if (label !~ /^[A-Za-z0-9._-]+$/) continue
+            if (value != "" && value != "****") value = "****"
+            masked = masked (masked == "" ? "" : ",") label "=" value
+          }
+          $field = masked
+        }
+        print
+      }
+    ')
+    content+="${export_line}
 "
   done < <(_data_lines)
 
@@ -812,26 +1149,90 @@ cmd_import() {
     read -r infile || return 1
   fi
   [[ ! -f "$infile" ]] && die "File not found: $infile"
+  _file_has_plaintext_tokens "$infile" &&
+    die "Import contains plaintext tokens. Refusing to copy them; use a masked export or 'gsu token' to save secrets securely."
 
-  local imported=0 skipped=0
+  local imported=0 skipped=0 sanitized updated line key
+  sanitized=$(mktemp "$GSU_CONFIG_DIR/.import.XXXXXX") || return 1
+  updated=$(mktemp "$GSU_CONFIG_DIR/.users.conf.XXXXXX") || {
+    rm -f "$sanitized"
+    return 1
+  }
+  chmod 600 "$sanitized" "$updated" || {
+    rm -f "$sanitized" "$updated"
+    return 1
+  }
+  if ! _sanitize_token_file_to "$infile" "$sanitized"; then
+    rm -f "$sanitized" "$updated"
+    return 1
+  fi
+  cat "$GSU_USERS_FILE" > "$updated"
+  local imported_keys=()
   echo
   while IFS= read -r line; do
     [[ "$line" =~ ^# ]] && continue
     [[ -z "${line// /}" ]] && continue
     local key; key=$(echo "$line" | cut -d'|' -f1)
-    if _user_exists "$key"; then
+    local already_imported=0 existing_key
+    for existing_key in "${imported_keys[@]}"; do
+      [[ "$existing_key" == "$key" ]] && already_imported=1
+    done
+    if [[ -z "$key" || "$key" == "$line" ]]; then
+      warn "  Skipping malformed profile line."
+      ((skipped++))
+    elif _user_exists "$key" || [[ "$already_imported" -eq 1 ]]; then
       warn "  Skipping existing user: $key"
       ((skipped++))
     else
-      echo "$line" >> "$GSU_USERS_FILE"
+      printf '%s\n' "$line" >> "$updated"
+      imported_keys+=("$key")
       ok "  Imported: $key"
       ((imported++))
     fi
-  done < "$infile"
+  done < "$sanitized"
+  rm -f "$sanitized"
+  if ! mv "$updated" "$GSU_USERS_FILE"; then
+    rm -f "$updated"
+    die "Could not update the GSU profile file."
+  fi
 
   echo
   ok "Import complete: ${BOLD}$imported${NC} imported, $skipped skipped."
+  info "If importing a masked export, re-enter tokens with 'gsu token'."
   echo
+}
+
+cmd_migrate_tokens() {
+  _ensure_config_dir
+
+  [[ -z "${1:-}" || "${1:-}" == "--legacy" ]] ||
+    die "Usage: gsu migrate-tokens [--legacy]"
+
+  if [[ "${1:-}" == "--legacy" ]]; then
+    local legacy_file="$HOME/.config/git-users.conf"
+    local legacy_current="$HOME/.config/git-current-user"
+    [[ -f "$legacy_file" ]] || die "Legacy file not found: $legacy_file"
+    if _file_has_plaintext_tokens "$legacy_file"; then
+      _secure_token_file "$legacy_file" ||
+        die "Legacy tokens could not all be secured; the source file was left unchanged."
+    fi
+    cmd_import "$legacy_file"
+    if [[ -f "$legacy_current" && -z "$(_get_current)" ]]; then
+      local legacy_key; legacy_key=$(cat "$legacy_current" | tr -d '[:space:]')
+      _user_exists "$legacy_key" && _set_current "$legacy_key"
+    fi
+    touch "$GSU_CONFIG_DIR/.migrated"
+    ok "Legacy profiles imported; any plaintext tokens were moved to the OS keyring."
+    return 0
+  fi
+
+  if ! _file_has_plaintext_tokens "$GSU_USERS_FILE"; then
+    info "No plaintext tokens found in $GSU_USERS_FILE."
+    return 0
+  fi
+  _secure_token_file "$GSU_USERS_FILE" ||
+    die "Tokens could not all be secured; the source file was left unchanged."
+  ok "Tokens migrated to the OS keyring; plaintext values were removed from the config."
 }
 
 # ── Self-update ───────────────────────────────────────────────────────────────
@@ -961,6 +1362,7 @@ _gsu() {
     'token:Set/update a token'
     'tokens:Manage all tokens for a user'
     'token-remove:Remove a specific token'
+    'migrate-tokens:Move plaintext tokens to the OS keyring'
     'credential:Configure Git credential helper'
     'local:Set per-repo git identity'
     'local-clear:Remove per-repo identity override'
@@ -985,6 +1387,8 @@ _gsu() {
       case ${words[2]} in
         use|show|remove|rm|edit|tokens|token|token-remove|local)
           compadd -a user_keys ;;
+        migrate-tokens)
+          compadd -- --legacy ;;
         completions)
           compadd bash zsh fish ;;
         credential)
@@ -1011,7 +1415,7 @@ cat <<'BASH_COMP'
 _gsu_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
   local prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local cmds="list ls use add remove rm edit show token tokens token-remove credential local local-clear export import update version completions help"
+  local cmds="list ls use add remove rm edit show token tokens token-remove migrate-tokens credential local local-clear export import update version completions help"
   local user_keys; user_keys=$(gsu _keys 2>/dev/null | tr '\n' ' ')
   local services="github gitlab bitbucket azure"
   COMPREPLY=()
@@ -1023,6 +1427,8 @@ _gsu_completions() {
       COMPREPLY=($(compgen -W "$user_keys" -- "$cur")) ;;
     completions)
       COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
+    migrate-tokens)
+      COMPREPLY=($(compgen -W "--legacy" -- "$cur")) ;;
     credential)
       COMPREPLY=($(compgen -W "install" -- "$cur")) ;;
   esac
@@ -1049,7 +1455,7 @@ function __gsu_users
     gsu _keys 2>/dev/null
 end
 
-set -l gsu_cmds list ls use add remove rm edit show token tokens token-remove credential local local-clear export import update version completions help
+set -l gsu_cmds list ls use add remove rm edit show token tokens token-remove migrate-tokens credential local local-clear export import update version completions help
 
 complete -c gsu -f
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "(__gsu_users)" -d "Switch to user"
@@ -1062,6 +1468,8 @@ complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "show"        
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "token"         -d "Set a token"
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "tokens"        -d "Manage tokens"
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "token-remove"  -d "Remove a token"
+complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "migrate-tokens" -d "Secure existing tokens"
+complete -c gsu -n "__fish_seen_subcommand_from migrate-tokens" -a "--legacy"
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "credential"    -d "Configure Git credentials"
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "local"         -d "Per-repo identity"
 complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "local-clear"   -d "Clear per-repo identity"
@@ -1112,6 +1520,7 @@ cmd_help() {
   echo "  gsu token         <key> <service> [token]  Set/update a token"
   echo "  gsu tokens        <key>                    View & manage all tokens"
   echo "  gsu token-remove  <key> <service> [label]  Remove a specific token"
+  echo "  gsu migrate-tokens [--legacy]              Move plaintext tokens to the OS keyring"
   echo "  Services: github, gitlab, bitbucket, azure"
   echo "  gsu credential install [service]           Enable saved tokens for Git operations"
   echo
@@ -1122,6 +1531,7 @@ cmd_help() {
   echo -e "${BOLD}IMPORT / EXPORT${NC}"
   echo "  gsu export  [file]                Export users (tokens masked)"
   echo "  gsu import  <file>                Import users from a .conf file"
+  echo "  Note: imports never transfer token secrets; re-enter tokens with 'gsu token'."
   echo
   echo -e "${BOLD}MAINTENANCE${NC}"
   echo "  gsu update                        Update gsu to latest version"
@@ -1164,6 +1574,7 @@ main() {
     token)                    cmd_token "${2:-}" "${3:-}" "${4:-}" ;;
     tokens)                   cmd_tokens "${2:-}" ;;
     token-remove|token-rm)    cmd_token_remove "${2:-}" "${3:-}" "${4:-}" ;;
+    migrate-tokens)           cmd_migrate_tokens "${2:-}" ;;
     credential)               cmd_credential "${2:-}" "${3:-}" ;;
     local)                    _migrate_legacy; cmd_local "${2:-}" ;;
     local-clear)              cmd_local_clear ;;

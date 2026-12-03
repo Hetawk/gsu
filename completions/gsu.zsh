@@ -19,6 +19,7 @@ _gsu() {
     'token:Set or update a token for a service'
     'tokens:View and manage all tokens for a user'
     'token-remove:Remove a specific named token'
+    'migrate-tokens:Move plaintext tokens to the OS keyring'
     'credential:Configure Git credential helper'
     'local:Set per-repo git identity'
     'local-clear:Remove per-repo identity override'
@@ -43,6 +44,8 @@ _gsu() {
       case ${words[2]} in
         use|show|remove|rm|edit|tokens|token|token-remove|local)
           compadd -a user_keys ;;
+        migrate-tokens)
+          compadd -- --legacy ;;
         completions)
           compadd bash zsh fish ;;
         credential)
