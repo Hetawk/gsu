@@ -35,25 +35,25 @@ Package managers (Homebrew/Scoop/winget) are planned. Until then, use curl/wget 
 ### One-line (recommended)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/install.sh | bash
+curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/install.sh | bash
 ```
 
 Or with `wget`:
 
 ```bash
-wget -qO- https://raw.githubusercontent.com/Hetawk/gsu/main/install.sh | bash
+wget -qO- https://github.com/Hetawk/gsu/raw/refs/heads/main/install.sh | bash
 ```
 
 Windows (PowerShell + Git Bash):
 
 ```powershell
-bash -lc "curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/install.sh | bash"
+bash -lc "curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/install.sh | bash"
 ```
 
 Windows (WSL):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/install.sh | bash
+curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/install.sh | bash
 ```
 
 After install, reload your shell:
@@ -67,7 +67,7 @@ source ~/.bashrc   # bash
 
 ```bash
 # Download the binary
-curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/gsu \
+curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/gsu \
   -o ~/.local/bin/gsu
 chmod +x ~/.local/bin/gsu
 
@@ -303,10 +303,10 @@ automatically copy plaintext secrets.
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/uninstall.sh | bash
+curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/uninstall.sh | bash
 
 # Also remove config and token data:
-curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/uninstall.sh | bash -s -- --purge
+curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/uninstall.sh | bash -s -- --purge
 ```
 
 ---

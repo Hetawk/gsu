@@ -16,7 +16,7 @@
 set -uo pipefail
 
 GSU_REPO="Hetawk/gsu"
-GSU_RAW_BASE="https://raw.githubusercontent.com/${GSU_REPO}/main"
+GSU_RAW_BASE="https://github.com/${GSU_REPO}/raw/refs/heads/main"
 GSU_INSTALL_DIR="${GSU_INSTALL_DIR:-$HOME/.local/bin}"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_COMP_DIR_ZSH="${GSU_COMP_DIR_ZSH:-$HOME/.local/share/zsh/site-functions}"

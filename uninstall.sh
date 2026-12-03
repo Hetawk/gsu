@@ -4,7 +4,7 @@
 #  https://github.com/Hetawk/gsu
 #
 #  Usage:
-#    curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/uninstall.sh | bash
+#    curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/uninstall.sh | bash
 #    — or —
 #    ./uninstall.sh
 #
