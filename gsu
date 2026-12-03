@@ -275,12 +275,18 @@ _field_has_plaintext() {
   return 1
 }
 
+_valid_token_label() {
+  local label="$1"
+  [[ -n "$label" && "$label" != *","* && "$label" != *"|"* &&
+    "$label" != *"="* && ! "$label" =~ [[:cntrl:]] ]]
+}
+
 _field_token_labels() {
   local entry label
   while IFS= read -r entry; do
     [[ "$entry" == *=* ]] || continue
     label="${entry%%=*}"
-    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    _valid_token_label "$label" || continue
     printf '%s\n' "$label"
   done < <(printf '%s\n' "$1" | tr ',' '\n')
 }
@@ -315,7 +321,7 @@ _sanitize_token_file_to() {
             continue
           }
           label = substr(entries[i], 1, index(entries[i], "=") - 1)
-          if (label ~ /^[A-Za-z0-9._-]+$/) {
+          if (label != "" && label !~ /[,|=]/ && label !~ /[[:cntrl:]]/) {
             labels = labels (labels == "" ? "" : ",") label "="
           }
         }
@@ -347,7 +353,7 @@ _secure_token_file() {
           token="$entry"
         fi
         [[ -n "$token" && "$token" != "****" ]] || continue
-        [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] ||
+        _valid_token_label "$label" ||
           { err "Invalid token label for '$key'/$service; source file was not changed."; return 1; }
         if ! _keyring_call set "$key" "$service" "$label" "$token"; then
           err "Could not secure every token; the source file was left unchanged."
@@ -385,7 +391,7 @@ _delete_user_keyring_tokens() {
     while IFS= read -r entry; do
       [[ "$entry" == *=* ]] || continue
       label="${entry%%=*}"
-      [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+      _valid_token_label "$label" || continue
       _keyring_call delete "$key" "$service" "$label" || return 1
     done < <(printf '%s\n' "$field" | tr ',' '\n')
   done
@@ -484,7 +490,7 @@ _credential_token() {
     entry="$token_entry"
     [[ "$entry" == *=* ]] || continue
     label="${entry%%=*}"
-    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    _valid_token_label "$label" || continue
     [[ -n "$first_label" ]] || first_label="$label"
     if [[ "$label" == "personal" ]]; then
       selected_label="$label"
@@ -585,7 +591,7 @@ _mask_tokens_field() {
     fi
     label="${entry%%=*}"
     token="${entry#*=}"
-    [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    _valid_token_label "$label" || continue
     if [[ -n "$token" && "$token" != "****" ]]; then
       status="legacy plaintext; run gsu migrate-tokens"
     else
@@ -965,8 +971,8 @@ cmd_token() {
   fi
 
   [[ -z "$token" ]] && { info "Skipped."; return 0; }
-  [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] ||
-    die "Token labels may contain only letters, numbers, '.', '_' and '-'."
+  _valid_token_label "$label" ||
+    die "Token labels may not contain commas, pipes, equals signs, or control characters."
 
   if ! _keyring_call set "$key" "$service" "$label" "$token"; then
     die "Token was not saved; check the OS keyring setup and try again."
@@ -976,7 +982,7 @@ cmd_token() {
   while IFS= read -r entry; do
     [[ "$entry" == *=* ]] || continue
     existing_label="${entry%%=*}"
-    [[ "$existing_label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    _valid_token_label "$existing_label" || continue
     [[ "$existing_label" == "$label" ]] && found_label=1
     [[ "$existing_label" == "$label" ]] && continue
     updated_field="${updated_field:+$updated_field,}${existing_label}="
@@ -1022,14 +1028,14 @@ cmd_token_remove() {
     read -r label || return 1
   fi
 
-  [[ "$label" =~ ^[A-Za-z0-9._-]+$ ]] || die "Invalid token label: $label"
+  _valid_token_label "$label" || die "Invalid token label: $label"
   local found_label=0 entry existing_label updated_field=""
   while IFS= read -r entry; do
     [[ "$entry" == *=* ]] || continue
     existing_label="${entry%%=*}"
     [[ "$existing_label" == "$label" ]] && found_label=1
     [[ "$existing_label" == "$label" ]] && continue
-    [[ "$existing_label" =~ ^[A-Za-z0-9._-]+$ ]] || continue
+    _valid_token_label "$existing_label" || continue
     updated_field="${updated_field:+$updated_field,}${existing_label}="
   done < <(printf '%s\n' "$current_val" | tr ',' '\n')
   [[ "$found_label" -eq 1 ]] || die "Label '$label' not found in $service tokens for $key."
@@ -1118,7 +1124,7 @@ cmd_export() {
             }
             label = substr(entries[i], 1, index(entries[i], "=") - 1)
             value = substr(entries[i], index(entries[i], "=") + 1)
-            if (label !~ /^[A-Za-z0-9._-]+$/) continue
+            if (label == "" || label ~ /[,|=]/ || label ~ /[[:cntrl:]]/) continue
             if (value != "" && value != "****") value = "****"
             masked = masked (masked == "" ? "" : ",") label "=" value
           }

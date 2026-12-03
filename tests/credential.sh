@@ -197,7 +197,7 @@ LEGACY_HOME="$TMP_DIR/legacy-home"
 LEGACY_CONFIG="$LEGACY_HOME/.config/gsu"
 mkdir -p "$LEGACY_HOME/.config"
 cat > "$LEGACY_HOME/.config/git-users.conf" <<'LEGACY'
-migrated|Migrated User|migrated@example.com|personal=legacy-github-token|||
+migrated|Migrated User|migrated@example.com|Personal GitHub=legacy-github-token|||
 LEGACY
 HOME="$LEGACY_HOME" GSU_CONFIG_DIR="$LEGACY_CONFIG" bash "$SCRIPT_DIR/gsu" migrate-tokens --legacy >/dev/null
 if grep -q 'legacy-github-token' "$LEGACY_HOME/.config/git-users.conf" "$LEGACY_CONFIG/users.conf"; then
