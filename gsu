@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  gsu — Git Switch User  v1.3.4
+#  gsu — Git Switch User  v1.3.5
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -8,7 +8,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.3.4"
+GSU_VERSION="1.3.5"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -1286,37 +1286,47 @@ cmd_update() {
   command -v wget &>/dev/null && [[ -z "$fetcher" ]] && fetcher="wget"
   [[ -z "$fetcher" ]] && die "curl or wget is required for updates."
 
-  local new_version
+  local tmpbin
+  tmpbin=$(mktemp) || die "Could not create a temporary update file."
   if [[ "$fetcher" == "curl" ]]; then
-    new_version=$(curl -fsSL "$url" 2>/dev/null | grep '^GSU_VERSION=' | head -n1 | tr -d '"' | cut -d'=' -f2)
+    curl -fsSL "$url" -o "$tmpbin" || {
+      rm -f "$tmpbin"
+      die "Download failed."
+    }
   else
-    new_version=$(wget -qO- "$url" 2>/dev/null | grep '^GSU_VERSION=' | head -n1 | tr -d '"' | cut -d'=' -f2)
+    wget -qO "$tmpbin" "$url" || {
+      rm -f "$tmpbin"
+      die "Download failed."
+    }
   fi
 
-  [[ -z "$new_version" ]] && die "Could not fetch version info from GitHub. Check your connection."
+  local new_version
+  new_version=$(grep '^GSU_VERSION=' "$tmpbin" | head -n1 | tr -d '"' | cut -d'=' -f2)
+  if [[ -z "$new_version" ]]; then
+    rm -f "$tmpbin"
+    die "Downloaded file has no valid GSU version."
+  fi
 
   if [[ "$new_version" == "$installed_version" ]]; then
+    rm -f "$tmpbin"
     ok "Already up to date (v$installed_version)"
     return 0
   fi
   _version_is_newer "$installed_version" "$new_version"
   local version_status=$?
-  [[ "$version_status" -eq 2 ]] &&
+  if [[ "$version_status" -eq 2 ]]; then
+    rm -f "$tmpbin"
     die "GitHub returned an invalid GSU version: $new_version"
-  [[ "$version_status" -eq 0 ]] ||
+  fi
+  if [[ "$version_status" -ne 0 ]]; then
+    rm -f "$tmpbin"
     die "Refusing to replace v$installed_version with older v$new_version."
+  fi
 
   info "Updating gsu v$installed_version → v$new_version..."
 
-  local tmpbin; tmpbin=$(mktemp)
-  if [[ "$fetcher" == "curl" ]]; then
-    curl -fsSL "$url" -o "$tmpbin" || die "Download failed."
-  else
-    wget -qO "$tmpbin" "$url" || die "Download failed."
-  fi
-
-  chmod +x "$tmpbin"
-  mv "$tmpbin" "$self"
+  chmod 755 "$tmpbin" || { rm -f "$tmpbin"; die "Could not make the update executable."; }
+  mv "$tmpbin" "$self" || { rm -f "$tmpbin"; die "Could not replace the installed gsu binary."; }
 
   ok "Updated to v$new_version"
   echo
