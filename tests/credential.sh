@@ -90,6 +90,18 @@ HELPER
 chmod +x "$TMP_DIR/bin/gh" "$TMP_DIR/fallback-helper"
 export PATH="$TMP_DIR/bin:$PATH"
 
+if ! HOME="$TMP_DIR" GSU_CONFIG_DIR="$TMP_DIR/version-config" GSU_SOURCE="$SCRIPT_DIR/gsu" \
+  bash -c '
+    source "$GSU_SOURCE" >/dev/null 2>&1
+    _version_is_newer 1.3.2 1.3.3 &&
+      _version_is_newer 1.3.2 2.0.0 &&
+      ! _version_is_newer 1.3.3 1.3.2 &&
+      ! _version_is_newer 1.3.3 1.3.3
+  '; then
+  echo "GSU update version ordering is incorrect." >&2
+  exit 1
+fi
+
 cat > "$GSU_CONFIG_DIR/users.conf" <<'USERS'
 alice|Alice Example|alice@example.com||||
 USERS

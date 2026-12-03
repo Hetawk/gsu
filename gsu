@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  gsu — Git Switch User  v1.3.2
+#  gsu — Git Switch User  v1.3.3
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -8,7 +8,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.3.2"
+GSU_VERSION="1.3.3"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -1243,10 +1243,41 @@ cmd_migrate_tokens() {
 
 # ── Self-update ───────────────────────────────────────────────────────────────
 
+_version_is_newer() {
+  local current_major current_minor current_patch
+  local new_major new_minor new_patch
+  local component
+  IFS=. read -r current_major current_minor current_patch <<< "$1"
+  IFS=. read -r new_major new_minor new_patch <<< "$2"
+
+  for component in "$current_major" "$current_minor" "$current_patch" \
+    "$new_major" "$new_minor" "$new_patch"; do
+    [[ "$component" =~ ^[0-9]+$ ]] || return 2
+  done
+
+  current_major=$((10#$current_major))
+  current_minor=$((10#$current_minor))
+  current_patch=$((10#$current_patch))
+  new_major=$((10#$new_major))
+  new_minor=$((10#$new_minor))
+  new_patch=$((10#$new_patch))
+
+  (( new_major > current_major )) && return 0
+  (( new_major < current_major )) && return 1
+  (( new_minor > current_minor )) && return 0
+  (( new_minor < current_minor )) && return 1
+  (( new_patch > current_patch ))
+}
+
 cmd_update() {
-  local url="https://raw.githubusercontent.com/${GSU_REPO}/main/gsu"
+  local url
+  url="https://raw.githubusercontent.com/${GSU_REPO}/main/gsu?gsu-update=$(date +%s)-$$"
   local self; self=$(command -v gsu 2>/dev/null)
   [[ -z "$self" ]] && die "Cannot locate the gsu binary. Set GSU_INSTALL_DIR or update PATH."
+  local installed_version
+  installed_version=$(grep '^GSU_VERSION=' "$self" 2>/dev/null | head -n1 | tr -d '"')
+  [[ -z "$installed_version" ]] && die "The installed gsu binary has no valid version."
+  installed_version="${installed_version#*=}"
 
   info "Checking for updates..."
 
@@ -1264,12 +1295,18 @@ cmd_update() {
 
   [[ -z "$new_version" ]] && die "Could not fetch version info from GitHub. Check your connection."
 
-  if [[ "$new_version" == "$GSU_VERSION" ]]; then
-    ok "Already up to date (v$GSU_VERSION)"
+  if [[ "$new_version" == "$installed_version" ]]; then
+    ok "Already up to date (v$installed_version)"
     return 0
   fi
+  _version_is_newer "$installed_version" "$new_version"
+  local version_status=$?
+  [[ "$version_status" -eq 2 ]] &&
+    die "GitHub returned an invalid GSU version: $new_version"
+  [[ "$version_status" -eq 0 ]] ||
+    die "Refusing to replace v$installed_version with older v$new_version."
 
-  info "Updating gsu v$GSU_VERSION → v$new_version..."
+  info "Updating gsu v$installed_version → v$new_version..."
 
   local tmpbin; tmpbin=$(mktemp)
   if [[ "$fetcher" == "curl" ]]; then
