@@ -10,6 +10,7 @@ export GIT_CONFIG_NOSYSTEM=1
 export GSU_CONFIG_DIR="$TMP_DIR/config"
 export FAKE_KEYRING_STORE="$TMP_DIR/keyring.json"
 export PYTHONPATH="$TMP_DIR/fake-python${PYTHONPATH:+:$PYTHONPATH}"
+export GSU_SOURCE="$SCRIPT_DIR"
 PYTHON_BIN="$(command -v python3 || command -v python)"
 export GSU_PYTHON="$PYTHON_BIN"
 mkdir -p "$GSU_CONFIG_DIR" "$TMP_DIR/bin" "$TMP_DIR/fake-python"
@@ -81,13 +82,17 @@ cat > "$TMP_DIR/bin/gh" <<'GH'
 echo "No GitHub CLI account is authenticated." >&2
 exit 1
 GH
+cat > "$TMP_DIR/bin/gsu" <<'GSU'
+#!/usr/bin/env bash
+exec bash "$GSU_SOURCE/gsu" "$@"
+GSU
 cat > "$TMP_DIR/fallback-helper" <<'HELPER'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "get" ]]; then
   printf 'username=fallback-user\npassword=fallback-token\n\n'
 fi
 HELPER
-chmod +x "$TMP_DIR/bin/gh" "$TMP_DIR/fallback-helper"
+chmod +x "$TMP_DIR/bin/gh" "$TMP_DIR/bin/gsu" "$TMP_DIR/fallback-helper"
 export PATH="$TMP_DIR/bin:$PATH"
 
 if ! HOME="$TMP_DIR" GSU_CONFIG_DIR="$TMP_DIR/version-config" GSU_SOURCE="$SCRIPT_DIR/gsu" \
