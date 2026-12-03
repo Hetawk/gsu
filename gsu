@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  gsu — Git Switch User  v1.3.5
+#  gsu — Git Switch User  v1.3.6
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -8,7 +8,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.3.5"
+GSU_VERSION="1.3.6"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -1270,8 +1270,8 @@ _version_is_newer() {
 }
 
 cmd_update() {
-  local url
-  url="https://github.com/${GSU_REPO}/raw/refs/heads/main/gsu?gsu-update=$(date +%s)-$$"
+  local api_url
+  api_url="https://api.github.com/repos/${GSU_REPO}/commits/main?gsu-update=$(date +%s)-$$"
   local self; self=$(command -v gsu 2>/dev/null)
   [[ -z "$self" ]] && die "Cannot locate the gsu binary. Set GSU_INSTALL_DIR or update PATH."
   local installed_version
@@ -1286,8 +1286,35 @@ cmd_update() {
   command -v wget &>/dev/null && [[ -z "$fetcher" ]] && fetcher="wget"
   [[ -z "$fetcher" ]] && die "curl or wget is required for updates."
 
-  local tmpbin
-  tmpbin=$(mktemp) || die "Could not create a temporary update file."
+  local tmpmeta tmpbin
+  tmpmeta=$(mktemp) || die "Could not create a temporary API response file."
+  tmpbin=$(mktemp) || {
+    rm -f "$tmpmeta"
+    die "Could not create a temporary update file."
+  }
+  if [[ "$fetcher" == "curl" ]]; then
+    curl -fsSL "$api_url" -o "$tmpmeta" || {
+      rm -f "$tmpmeta" "$tmpbin"
+      die "Could not resolve the current GSU release from GitHub."
+    }
+  else
+    wget -qO "$tmpmeta" "$api_url" || {
+      rm -f "$tmpmeta" "$tmpbin"
+      die "Could not resolve the current GSU release from GitHub."
+    }
+  fi
+
+  local latest_commit
+  latest_commit=$(grep -m1 '"sha":' "$tmpmeta" |
+    sed -E 's/.*"sha":[[:space:]]*"([0-9a-f]{40})".*/\1/')
+  rm -f "$tmpmeta"
+  if [[ ! "$latest_commit" =~ ^[0-9a-f]{40}$ ]]; then
+    rm -f "$tmpbin"
+    die "GitHub returned an invalid GSU commit reference."
+  fi
+
+  local url
+  url="https://raw.githubusercontent.com/${GSU_REPO}/${latest_commit}/gsu"
   if [[ "$fetcher" == "curl" ]]; then
     curl -fsSL "$url" -o "$tmpbin" || {
       rm -f "$tmpbin"
