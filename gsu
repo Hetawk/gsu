@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # ==============================================================================
-#  gsu — Git Switch User  v1.3.1
+#  gsu — Git Switch User  v1.3.2
 #  Manage and switch between multiple Git identities
-#  https://github.com/hetawk/gsu
+#  https://github.com/Hetawk/gsu
 #
 #  Usage:  gsu [command] [args...]
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.3.1"
-GSU_REPO="hetawk/gsu"
+GSU_VERSION="1.3.2"
+GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
 GSU_CURRENT_FILE="$GSU_CONFIG_DIR/current"

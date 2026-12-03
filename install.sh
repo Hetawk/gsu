@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
 #  gsu — Git Switch User  installer
-#  https://github.com/hetawk/gsu
+#  https://github.com/Hetawk/gsu
 #
 #  One-line install:
-#    curl -fsSL https://raw.githubusercontent.com/hetawk/gsu/main/install.sh | bash
+#    curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/install.sh | bash
 #
 #  Options (set as env vars before piping):
 #    GSU_INSTALL_DIR   Default: ~/.local/bin
@@ -15,7 +15,7 @@
 
 set -uo pipefail
 
-GSU_REPO="hetawk/gsu"
+GSU_REPO="Hetawk/gsu"
 GSU_RAW_BASE="https://raw.githubusercontent.com/${GSU_REPO}/main"
 GSU_INSTALL_DIR="${GSU_INSTALL_DIR:-$HOME/.local/bin}"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"

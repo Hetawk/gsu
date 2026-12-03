@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
 #  gsu — Git Switch User  uninstaller
-#  https://github.com/hetawk/gsu
+#  https://github.com/Hetawk/gsu
 #
 #  Usage:
-#    curl -fsSL https://raw.githubusercontent.com/hetawk/gsu/main/uninstall.sh | bash
+#    curl -fsSL https://raw.githubusercontent.com/Hetawk/gsu/main/uninstall.sh | bash
 #    — or —
 #    ./uninstall.sh
 #
