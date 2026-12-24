@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 406" width="760" height="406" role="img" aria-label="Cloning an organisation repository: gsu picks its account, and later stops a push that contains a token">
+<style>text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#c9d1d9;white-space:pre}.p{fill:#c8a062}.c{fill:#fff}
+.l0{animation:k0 14.0s infinite}@keyframes k0{0%,10.00%{opacity:0}10.80%,97%{opacity:1}100%{opacity:0}}.l1{animation:k1 14.0s infinite}@keyframes k1{0%,17.86%{opacity:0}18.66%,97%{opacity:1}100%{opacity:0}}.l2{animation:k2 14.0s infinite}@keyframes k2{0%,19.43%{opacity:0}20.23%,97%{opacity:1}100%{opacity:0}}.l3{animation:k3 14.0s infinite}@keyframes k3{0%,27.29%{opacity:0}28.09%,97%{opacity:1}100%{opacity:0}}.l4{animation:k4 14.0s infinite}@keyframes k4{0%,28.86%{opacity:0}29.66%,97%{opacity:1}100%{opacity:0}}.l5{animation:k5 14.0s infinite}@keyframes k5{0%,30.43%{opacity:0}31.23%,97%{opacity:1}100%{opacity:0}}.l6{animation:k6 14.0s infinite}@keyframes k6{0%,32.00%{opacity:0}32.80%,97%{opacity:1}100%{opacity:0}}.l7{animation:k7 14.0s infinite}@keyframes k7{0%,33.57%{opacity:0}34.37%,97%{opacity:1}100%{opacity:0}}.l8{animation:k8 14.0s infinite}@keyframes k8{0%,35.14%{opacity:0}35.94%,97%{opacity:1}100%{opacity:0}}.l9{animation:k9 14.0s infinite}@keyframes k9{0%,36.71%{opacity:0}37.51%,97%{opacity:1}100%{opacity:0}}.l10{animation:k10 14.0s infinite}@keyframes k10{0%,38.29%{opacity:0}39.09%,97%{opacity:1}100%{opacity:0}}.l11{animation:k11 14.0s infinite}@keyframes k11{0%,39.86%{opacity:0}40.66%,97%{opacity:1}100%{opacity:0}}.l12{animation:k12 14.0s infinite}@keyframes k12{0%,47.71%{opacity:0}48.51%,97%{opacity:1}100%{opacity:0}}.l13{animation:k13 14.0s infinite}@keyframes k13{0%,49.29%{opacity:0}50.09%,97%{opacity:1}100%{opacity:0}}.l14{animation:k14 14.0s infinite}@keyframes k14{0%,50.86%{opacity:0}51.66%,97%{opacity:1}100%{opacity:0}}@media (prefers-reduced-motion:reduce){text{animation:none!important}}</style>
+<rect width="760" height="406" rx="10" fill="#0d1117"/>
+<circle cx="22" cy="22" r="6" fill="#ff5f56"/>
+<circle cx="42" cy="22" r="6" fill="#ffbd2e"/>
+<circle cx="62" cy="22" r="6" fill="#27c93f"/>
+<text x="380.0" y="27" text-anchor="middle" style="fill:#8b949e">gsu — the right account, by itself</text>
+<text class="l0" x="22" y="62" xml:space="preserve"><tspan class="p">$ </tspan><tspan class="c">git clone https://github.com/acme/website.git &amp;&amp; cd website</tspan></text>
+<text class="l1" x="22" y="84" xml:space="preserve"><tspan class="p">$ </tspan><tspan class="c">git config user.email</tspan></text>
+<text class="l2" x="22" y="106" xml:space="preserve">dev@acme.example</text>
+<text class="l3" x="22" y="128" xml:space="preserve"><tspan class="p">$ </tspan><tspan class="c">gsu doctor</tspan></text>
+<text class="l4" x="22" y="150" xml:space="preserve"><tspan style="fill:#7ee787">✓</tspan> Automatic switching is on for this machine.</text>
+<text class="l5" x="22" y="172" xml:space="preserve"><tspan style="fill:#7ee787">✓</tspan> Pushes from here are scanned for secrets.</text>
+<text class="l6" x="22" y="194" xml:space="preserve"><tspan style="fill:#79c0ff">→</tspan> Remote: github.com/acme/website (https)</text>
+<text class="l7" x="22" y="216" xml:space="preserve"><tspan style="fill:#79c0ff">→</tspan> Commits as: Acme Dev &lt;dev@acme.example&gt;  [user: acme — owner rule]</text>
+<text class="l8" x="22" y="238" xml:space="preserve"><tspan style="fill:#79c0ff">→</tspan> Pushes as: acme</text>
+<text class="l9" x="22" y="260" xml:space="preserve"><tspan style="fill:#7ee787">✓</tspan> The token of &#x27;acme&#x27; works (GitHub login: acme).</text>
+<text class="l10" x="22" y="282" xml:space="preserve"><tspan style="fill:#7ee787">✓</tspan> &#x27;acme&#x27; can push to acme/website.</text>
+<text class="l11" x="22" y="304" xml:space="preserve"><tspan style="fill:#7ee787">✓</tspan> No problems found.</text>
+<text class="l12" x="22" y="326" xml:space="preserve"><tspan class="p">$ </tspan><tspan class="c">git add .env &amp;&amp; git commit -m &quot;add config&quot; &amp;&amp; git push</tspan></text>
+<text class="l13" x="22" y="348" xml:space="preserve"><tspan style="fill:#e3b341">!</tspan> possible GitHub token in .env line 1 (commit 999d08c)</text>
+<text class="l14" x="22" y="370" xml:space="preserve"><tspan style="fill:#ff7b72">✗</tspan> gsu stopped the push: it looks like it contains a secret.</text>
+</svg>

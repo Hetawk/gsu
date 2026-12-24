@@ -1,44 +1,58 @@
+<div align="center">
+
 # gsu — Git Switch User
 
-> Switch between multiple Git identities instantly.  
-> Works on macOS, Linux, and any system with Bash 3.2+.
+**The right Git account for every repository, without thinking about it.**
 
----
+[![CI](https://github.com/Hetawk/gsu/actions/workflows/ci.yml/badge.svg)](https://github.com/Hetawk/gsu/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-c8a062.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-555.svg)
 
-## Features
+<img src="docs/assets/demo.svg" width="760" alt="Terminal demo: after cloning an organisation's repository, gsu commits and pushes as that account, and stops a push that contains a token">
 
-- **Switches by itself**: each repository uses the account of its owner, for
-  commits and pushes, without changing the machine-wide user
-- **One command to switch**: `gsu hetawk` — switch identity and use its saved Git tokens
-- **Secure token storage**: secrets use macOS Keychain, Windows Credential Locker,
-  or Linux Secret Service/KWallet; GSU never falls back to plaintext storage
-- **Multi-service tokens**: GitHub, GitLab, Bitbucket, Azure DevOps
-- **Per-repo identity**: `gsu local work` overrides global config for one repo
-- **Tab completion**: Zsh, Bash, and Fish supported
-- **Self-updating**: `gsu update` pulls the latest version from GitHub
-- **Safe migration**: imports legacy profiles without copying plaintext secrets
-- **Portable**: profile switching needs only Bash and Git; token operations also
-  require Python 3, `keyring`, and a supported OS credential store
+</div>
 
----
+If you have a personal account, a work account and an organisation or two, you
+have pushed with the wrong one: a `403`, or commits under the wrong email.
+`gsu` keeps your accounts in one place and picks the right one from the
+repository itself. It is one Bash file on top of plain Git.
+
+## What it does
+
+| | |
+|---|---|
+| **Switches by itself** | Name, email and token follow the repository's owner, including in fresh clones. Your machine-wide user is never changed. |
+| **Keeps tokens safe** | macOS Keychain, Windows Credential Locker or Linux Secret Service/KWallet. Never a plain-text file. |
+| **Catches mistakes** | Warns before pushing with another account, stops pushes that contain secrets, tells you when a token is about to expire. |
+| **Explains itself** | `gsu doctor` shows who you will commit and push as, and whether that works. |
+| **Creates repositories** | `gsu repo create` makes a private GitHub repository with the right account. |
+| **Handles the rest** | GitHub, GitLab, Bitbucket and Azure DevOps; Zsh, Bash and Fish completion; self-update. |
 
 ## Install
-
-### Platform support
-
-- macOS: supported (zsh/bash)
-- Linux: supported (bash/zsh/fish)
-- Windows: supported via WSL or Git Bash
-
-`gsu` is a Bash CLI, so the recommended universal installer is the raw `install.sh` script.
-
-Package managers (Homebrew/Scoop/winget) are planned. Until then, use curl/wget or `make install`.
-
-### One-line (recommended)
 
 ```bash
 curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/install.sh | bash
 ```
+
+Run the same line to upgrade. You need Git and Bash (on Windows: Git Bash or
+WSL); Git 2.36 or newer for names and emails to switch automatically. Saving
+tokens also needs Python 3 with [`keyring`](#token-management).
+
+## Quick start
+
+```bash
+gsu add personal "Ada Lovelace" ada@example.com   # one user per account
+gsu add work "Ada Lovelace" ada@company.example
+gsu token personal github                         # paste the token when asked
+gsu token work github
+gsu owner add my-company work                     # an organisation's repositories
+
+cd any-repository
+gsu doctor                                        # check, then just commit and push
+```
+
+<details>
+<summary>Other ways to install</summary>
 
 Or with `wget`:
 
@@ -86,89 +100,110 @@ make install               # installs to ~/.local/bin
 make completions           # installs shell completions
 ```
 
----
+</details>
 
-## Quick Start
+## Automatic account switching
 
-```bash
-gsu list                   # see all configured users
-gsu hetawk                 # switch to the 'hetawk' identity
-gsu add                    # interactively add a new user
-gsu help                   # full command reference
-```
+On by default. `gsu` reads the owner from the remote
+(`github.com/<owner>/<repo>`). An owner belongs to a user when, in this order:
 
----
-
-## Usage
-
-### Automatic account switching
-
-On by default. The account is chosen from the owner in the repository's remote
-(`github.com/<owner>/<repo>`), so a fresh clone commits and pushes as the right
-user with nothing to set up:
-
-```bash
-git clone https://github.com/Hetawk/gsu.git
-cd gsu
-git config user.email        # the Hetawk account's email
-git push                     # the Hetawk account's token
-```
-
-An owner belongs to a user when, in this order:
-
-1. you said so: `gsu owner add <owner> <key>` (organisations, for example);
-2. a user key has the owner's name (`hetawk` for `Hetawk`);
+1. you said so: `gsu owner add <owner> <key>`;
+2. a user has the owner's name as its key;
 3. the user's saved GitHub token belongs to that login.
 
-Users added later are included straight away. Other repositories keep using the
-current user (`gsu use <key>`). The machine-wide user is never changed by this.
+Users you add later are included at once.
+
+| Situation | Account used |
+|---|---|
+| You ran `gsu local <key>` in the repository | that user |
+| The remote URL names a user (`https://work@github.com/...`) | that user |
+| The owner is one of yours | the owner's user |
+| Unknown owner, or no remote yet, inside a folder with a rule | the folder's user |
+| Anything else | the current user (`gsu use <key>`) |
 
 ```bash
-gsu auto                     # state, and which owner uses which user
-gsu auto off                 # turn it off on this machine
-gsu auto on                  # and back on
-gsu auto off --repo          # off for this repository only
-gsu auto on --repo
+gsu auto                            # state, and which owner uses which user
+gsu auto off [--repo]               # turn it off for the machine, or one repository
+gsu auto on  [--repo]
+
+gsu folder add ~/work work          # repositories in ~/work default to 'work'
+gsu folder                          # list folder rules (there are none until you add one)
+gsu folder remove ~/work
 ```
 
-A repository's own identity (`gsu local <key>`) wins over its owner. When a push
-uses another account than the owner's, you get a warning first:
+When a push uses another account than the owner's, you are told first:
 
 ```
-gsu: warning: using account 'work' for a repository of 'Hetawk' (your account 'hetawk').
+gsu: warning: using account 'work' for a repository of 'ada' (your account 'personal').
 ```
 
-How it works: `~/.gitconfig` includes the generated
-`~/.config/gsu/auto.gitconfig`, which uses Git's
-`includeIf "hasconfig:remote.*.url:..."` rules (Git 2.36 or newer), and gsu's
-credential helper picks the token per repository. With an older Git, tokens
-still switch but commit names and emails do not. SSH remotes get the right name
-and email; which key they push with is up to your SSH configuration.
+<details>
+<summary>How it works</summary>
 
-### Checking a repository
+`~/.gitconfig` includes one generated file, `~/.config/gsu/auto.gitconfig`. It
+uses Git's own conditional includes (`hasconfig:remote.*.url`, Git 2.36+, and
+`gitdir` for folders) to set the name and email, and `gsu` as credential helper
+picks the token per repository. With an older Git, tokens still switch but names
+and emails do not. Over SSH the name and email follow the owner, while the push
+key is whatever your SSH configuration says.
+
+</details>
+
+## Safety
+
+### Secret scan before push
+
+On by default. A push that adds a private key, a GitHub, GitLab, AWS, Google,
+Slack, Stripe, Anthropic, OpenAI or npm token, or a URL with a password in it is
+stopped. The secret itself is never printed.
 
 ```bash
-gsu doctor                   # who will commit and push, and does the token work
-gsu doctor --fix             # repair what can be repaired
+gsu scan                            # check unpushed commits now
+gsu scan off [--repo]               # turn it off, and back with: gsu scan on
 ```
 
-### Creating a GitHub repository
+A false alarm? Put `gsu:allow` on the line, list the path in `.gsu-scan-ignore`,
+or run `GSU_SKIP_SCAN=1 git push` once. This is a safety net, not a guarantee:
+it looks for well-known shapes only.
 
-Uses the saved token; it is never printed or put on a command line. Private
-unless you ask for public.
+The scan is a `pre-push` hook that `gsu` adds to a repository the first time it
+signs in there over HTTPS; a hook you already had still runs. Repositories that
+use SSH get it with `gsu doctor --fix`. With a custom hooks folder
+(`core.hooksPath`, as husky does), add this line to your own `pre-push`:
 
 ```bash
-gsu repo create my-tool                        # as this repository's account
-gsu repo create ekddigital/my-tool             # as the owner's account
-gsu repo create my-org/my-tool --user work --add-remote
-gsu repo create my-tool --public
+gsu scan --pre-push "$@"
 ```
+
+### Token expiry
+
+For GitHub and GitLab tokens that have an expiry date, `gsu` warns during the
+last 14 days (`git config --global gsu.expiryWarnDays 30` to change that).
+
+```bash
+gsu expiry                          # ask the services and list the dates
+```
+
+## Check and create
+
+```bash
+gsu doctor                          # who commits, who pushes, does the token work
+gsu doctor --fix                    # repair what can be repaired
+
+gsu repo create my-tool             # private, with this repository's account
+gsu repo create my-company/my-tool --add-remote
+gsu repo create my-tool --public --user personal
+```
+
+## Command reference
+
+`gsu help` lists everything.
 
 ### Switch identities
 
 ```bash
-gsu hetawk                 # switch by key (shorthand)
-gsu use hetawk             # same — explicit form
+gsu personal                 # switch by key (shorthand)
+gsu use personal             # same — explicit form
 ```
 
 Switching:
@@ -181,7 +216,7 @@ Switching:
    `gh auth switch --hostname github.com --user <github-login>`
 
 The profile key is matched case-insensitively against authenticated GitHub
-logins, so a profile such as `hetawk` can select the GitHub login `Hetawk`.
+logins, so a profile such as `ada` can select the GitHub login `Ada`.
 Each GitHub account must already be authenticated with `gh auth login`. If the
 GitHub CLI is unavailable or the account is not authenticated, `gsu` still
 changes the Git identity but reports that the CLI account was not switched.
@@ -192,9 +227,9 @@ changes the Git identity but reports that the CLI account was not switched.
 gsu list                             # list all users
 gsu show [key]                       # show current user, or details for <key>
 gsu add                              # interactive add
-gsu add ekd "Enoch Dongbo" me@email.com  # non-interactive add
-gsu edit hetawk                      # change name or email
-gsu remove hetawk                    # remove a user
+gsu add ada "Ada Lovelace" ada@example.com  # non-interactive add
+gsu edit personal                      # change name or email
+gsu remove personal                    # remove a user
 ```
 
 ### Token management
@@ -230,9 +265,9 @@ WSL uses its own Linux keyring; Windows Git Bash uses the Windows credential
 store when it runs with Windows Python.
 
 ```bash
-gsu token hetawk github              # set GitHub token (interactive)
-gsu tokens hetawk                    # view/manage all tokens
-gsu token-remove hetawk github work  # remove the 'work' label token
+gsu token personal github              # set GitHub token (interactive)
+gsu tokens personal                    # view/manage all tokens
+gsu token-remove personal github work  # remove the 'work' label token
 gsu credential install github        # enable GSU Git credentials for GitHub
 ```
 
@@ -243,7 +278,7 @@ done because the shell or process tools may retain arguments.
 **Named tokens** — one user, multiple tokens. Enter the label at the prompt:
 
 ```bash
-gsu token hetawk github
+gsu token personal github
 # Token label [personal]: work
 # Token (Enter to skip): <hidden input>
 ```
@@ -326,8 +361,11 @@ Config is stored in `~/.config/gsu/`:
 ~/.config/gsu/
 ├── users.conf      ← user profiles and token labels (mode 600)
 ├── owners          ← owners you mapped, and logins learned from tokens
+├── folders         ← your folder rules
+├── expiry          ← token expiry dates (no tokens)
 ├── auto.gitconfig  ← generated switching rules (with auto/)
 ├── auto.off        ← present when switching is off on this machine
+├── scan.off        ← present when the secret scan is off
 └── current         ← active user key
 ```
 
@@ -335,7 +373,7 @@ Config is stored in `~/.config/gsu/`:
 
 ```
 # KEY|NAME|EMAIL|GITHUB_LABELS|GITLAB_LABELS|BITBUCKET_LABELS|AZURE_LABELS
-hetawk|Enoch Kwateh Dongbo|enoch@gmail.com|personal=,work=|||
+personal|Ada Lovelace|ada@example.com|personal=|||
 ```
 
 The config directory is mode `700` and `users.conf` is mode `600`. Token values
@@ -396,3 +434,14 @@ make test       # build check, credential, switching and smoke tests
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+<div align="center">
+
+<a href="https://ekddigital.com"><img src="docs/assets/ekddigital.png" width="64" alt="EKD Digital"></a>
+
+Built by **[EKD Digital](https://ekddigital.com)**<br>
+<sub>Building a Better World Through KINGDOM Principles</sub>
+
+</div>
