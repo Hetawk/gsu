@@ -2,7 +2,7 @@
 # Single quotes around awk programs and literal ~ / $HOME are deliberate.
 # shellcheck disable=SC2015,SC2016,SC2088
 # ==============================================================================
-#  gsu — Git Switch User  v1.4.0
+#  gsu — Git Switch User  v1.4.1
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -12,7 +12,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.4.0"
+GSU_VERSION="1.4.1"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"

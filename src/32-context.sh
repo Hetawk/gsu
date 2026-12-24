@@ -85,16 +85,12 @@ _owner_entries() {
 # an explicit `gsu owner add`, then a user key with the owner's name, then the
 # login a saved token belongs to.
 _owner_claims() {
-  local key service
   _owner_entries | awk -F'|' '$4 == "map"'
-  while IFS= read -r key; do
-    [[ "$key" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
-    printf 'github.com|%s|%s|name\n' "$key" "$key"
-    for service in gitlab bitbucket; do
-      _key_has_token "$key" "$service" &&
-        printf '%s|%s|%s|name\n' "$(_service_host "$service")" "$key" "$key"
-    done
-  done < <(_all_keys)
+  _data_lines | awk -F'|' '$1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ {
+    print "github.com|" $1 "|" $1 "|name"
+    if ($5 ~ /=/) print "gitlab.com|" $1 "|" $1 "|name"
+    if ($6 ~ /=/) print "bitbucket.org|" $1 "|" $1 "|name"
+  }'
   _owner_entries | awk -F'|' '$4 == "login"'
 }
 

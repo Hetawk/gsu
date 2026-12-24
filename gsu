@@ -2,7 +2,7 @@
 # Single quotes around awk programs and literal ~ / $HOME are deliberate.
 # shellcheck disable=SC2015,SC2016,SC2088
 # ==============================================================================
-#  gsu — Git Switch User  v1.4.0
+#  gsu — Git Switch User  v1.4.1
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -12,7 +12,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.4.0"
+GSU_VERSION="1.4.1"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -701,16 +701,12 @@ _owner_entries() {
 # an explicit `gsu owner add`, then a user key with the owner's name, then the
 # login a saved token belongs to.
 _owner_claims() {
-  local key service
   _owner_entries | awk -F'|' '$4 == "map"'
-  while IFS= read -r key; do
-    [[ "$key" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
-    printf 'github.com|%s|%s|name\n' "$key" "$key"
-    for service in gitlab bitbucket; do
-      _key_has_token "$key" "$service" &&
-        printf '%s|%s|%s|name\n' "$(_service_host "$service")" "$key" "$key"
-    done
-  done < <(_all_keys)
+  _data_lines | awk -F'|' '$1 ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ {
+    print "github.com|" $1 "|" $1 "|name"
+    if ($5 ~ /=/) print "gitlab.com|" $1 "|" $1 "|name"
+    if ($6 ~ /=/) print "bitbucket.org|" $1 "|" $1 "|name"
+  }'
   _owner_entries | awk -F'|' '$4 == "login"'
 }
 
