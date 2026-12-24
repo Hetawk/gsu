@@ -101,7 +101,8 @@ _auto_write_rules() {
       _user_exists "$key" || continue
       name="${key//[^A-Za-z0-9_.-]/_}.folder.gitconfig"
       _auto_write_identity "$work/auto/$name" "$key"
-      pattern=$(_git_path "$path" | sed 's/[][*?\\]/\\&/g')
+      # Bracket escapes: Git for Windows reads a backslash as a path separator.
+      pattern=$(_git_path "$path" | sed 's/[[*?]/[&]/g')
       git config --file "$main" --add \
         "includeIf.$folder_flag:${pattern%/}/.path" "auto/$name"
     done < <(_folder_rules)
