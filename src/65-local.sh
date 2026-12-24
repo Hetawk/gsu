@@ -36,6 +36,7 @@ cmd_local() {
   git config --local user.email "$email"
   git config --local gsu.user "$key"
   _repo_unpin_machine
+  _scan_install_hook || true
 
   echo
   ok "Local identity set to ${BOLD}$key${NC} for this repo"

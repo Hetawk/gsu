@@ -2,7 +2,7 @@
 # Single quotes around awk programs and literal ~ / $HOME are deliberate.
 # shellcheck disable=SC2015,SC2016,SC2088
 # ==============================================================================
-#  gsu — Git Switch User  v1.4.1
+#  gsu — Git Switch User  v1.5.0
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
 #
@@ -12,7 +12,7 @@
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.4.1"
+GSU_VERSION="1.5.0"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -504,28 +504,26 @@ _configure_user_credential_helpers() {
   done
 }
 
+# The label whose token is used: "personal", else the first one.
+_token_label() {
+  local labels
+  labels=$(_field_token_labels "$1")
+  if printf '%s\n' "$labels" | grep -qx personal; then
+    echo personal
+  else
+    printf '%s\n' "$labels" | grep -m1 .
+  fi
+}
+
 _credential_token() {
   local key="$1" service="$2" field="$3"
-  local entry label token_entry selected_label="" first_label="" value
+  local selected_label value
 
   if _field_has_plaintext "$field"; then
     err "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' before using them."
     return 2
   fi
-  while IFS= read -r token_entry; do
-    entry="$token_entry"
-    [[ "$entry" == *=* ]] || continue
-    label="${entry%%=*}"
-    _valid_token_label "$label" || continue
-    [[ -n "$first_label" ]] || first_label="$label"
-    if [[ "$label" == "personal" ]]; then
-      selected_label="$label"
-      break
-    fi
-  done < <(printf '%s\n' "$field" | tr ',' '\n')
-
-  [[ -n "$selected_label" ]] || selected_label="$first_label"
-  [[ -n "$selected_label" ]] || return 1
+  selected_label=$(_token_label "$field") || return 1
   value=$(_keyring_call get "$key" "$service" "$selected_label") || return $?
   [[ -n "$value" ]] || return 1
   printf '%s' "$value"
@@ -574,6 +572,11 @@ cmd_credential() {
         *)             return 0 ;;
       esac
 
+      # Git runs pre-push after this, so the repository is covered in time.
+      if [[ -z "$path" ]] || _repo_has_remote "$host" "${path#/}"; then
+        _scan_install_hook >/dev/null 2>&1
+      fi
+
       local status=0
       _pick_account "$service" "$host" "$path" "$username" "$force_repo" || {
         status=$?
@@ -581,6 +584,10 @@ cmd_credential() {
         return "$status"
       }
       _warn_other_account "$service" "$host" "$path" "$PICKED_KEY"
+      local label warning
+      label=$(_token_label "$(_user_value "$PICKED_KEY" "$(_field_num "$service")")")
+      warning=$(_expiry_warning "$PICKED_KEY" "$service" "$label") &&
+        echo "gsu: warning: $warning" >&2
 
       if [[ -z "$username" ]]; then
         case "$service" in
@@ -785,7 +792,10 @@ _account_candidates() {
       _repo_identity_key "$host" "$owner"
     fi
   fi
-  [[ "$auto" -eq 1 ]] && _owner_key "$host" "$owner"
+  if [[ "$auto" -eq 1 ]]; then
+    _owner_key "$host" "$owner"
+    _folder_key
+  fi
   printf '%s\n' "$(_get_current)"
 }
 
@@ -811,6 +821,210 @@ _pick_account() {
     return 0
   done < <(_account_candidates "$@")
   return 1
+}
+
+# ── Folder rules: the account for a repository with no known owner ────────────
+GSU_FOLDERS_FILE="$GSU_CONFIG_DIR/folders"
+
+# A path in the form Git itself reports it (C:/... on Windows).
+_native_path() {
+  if command -v cygpath >/dev/null 2>&1; then cygpath -m -l "$1"; else printf '%s' "$1"; fi
+}
+
+_case_blind_paths() {
+  case "$(uname -s 2>/dev/null)" in
+    Darwin|MINGW*|MSYS*|CYGWIN*) return 0 ;;
+  esac
+  return 1
+}
+
+# "path|key" lines, shortest path first, so that the deepest folder wins.
+_folder_rules() {
+  [[ -f "$GSU_FOLDERS_FILE" ]] || return 0
+  awk -F'|' 'NF == 2 { print length($1) "|" $0 }' "$GSU_FOLDERS_FILE" |
+    sort -t'|' -k1,1n | cut -d'|' -f2-
+}
+
+# The user whose folder contains this repository (or directory).
+_folder_key() {
+  local where="${1:-}" path key found="" blind=0
+  [[ -s "$GSU_FOLDERS_FILE" ]] || return 1
+  [[ -n "$where" ]] || where=$(git rev-parse --absolute-git-dir 2>/dev/null) ||
+    where=$(_native_path "$(pwd -P)")
+  _case_blind_paths && blind=1 && where=$(_lower "$where")
+  while IFS='|' read -r path key; do
+    [[ "$blind" -eq 1 ]] && path=$(_lower "$path")
+    [[ "${where%/}/" == "${path%/}/"* ]] && _user_exists "$key" && found="$key"
+  done < <(_folder_rules)
+  [[ -n "$found" ]] && printf '%s\n' "$found"
+}
+
+# Keep the lines an awk condition accepts.
+_folders_keep() {
+  local condition="$1" tmp
+  shift
+  [[ -f "$GSU_FOLDERS_FILE" ]] || return 0
+  tmp=$(mktemp "$GSU_CONFIG_DIR/.folders.XXXXXX") || return 1
+  awk -F'|' "$@" "$condition" "$GSU_FOLDERS_FILE" > "$tmp" && mv "$tmp" "$GSU_FOLDERS_FILE"
+}
+
+_folder_forget_key() { _folders_keep '$2 != k' -v k="$1"; }
+
+cmd_folder() {
+  local action="${1:-list}" dir="${2:-}" key="${3:-}" path listed
+  case "$action" in
+    list)
+      echo
+      hdr "  Folder → user  ${DIM}(used when the remote's owner is not one of yours)${NC}"
+      listed=$(_folder_rules)
+      if [[ -n "$listed" ]]; then
+        while IFS='|' read -r path key; do
+          echo "  $path → $key"
+        done <<< "$listed"
+      else
+        echo "  (none; add one with: gsu folder add <folder> <key>)"
+      fi
+      echo
+      ;;
+    add)
+      [[ -n "$dir" && -n "$key" ]] || die "Usage: gsu folder add <folder> <key>"
+      [[ -d "$dir" ]] || die "Not a folder: $dir"
+      _user_exists "$key" || die "User '$key' not found."
+      path=$(_native_path "$(cd "$dir" && pwd -P)")
+      [[ "$path" != *'|'* ]] || die "Folder names with '|' are not supported."
+      _folders_keep '$1 != p' -v p="$path"
+      printf '%s|%s\n' "$path" "$key" >> "$GSU_FOLDERS_FILE"
+      chmod 600 "$GSU_FOLDERS_FILE"
+      _auto_sync
+      ok "Repositories under $path now use '$key' unless their owner says otherwise."
+      ;;
+    remove|rm)
+      [[ -n "$dir" ]] || die "Usage: gsu folder remove <folder>"
+      if [[ -d "$dir" ]]; then
+        path=$(_native_path "$(cd "$dir" && pwd -P)")
+      else
+        path="${dir%/}"
+      fi
+      _folders_keep '$1 != p' -v p="$path"
+      _auto_sync
+      ok "Removed the folder rule for $path."
+      ;;
+    *) die "Usage: gsu folder [list | add <folder> <key> | remove <folder>]" ;;
+  esac
+}
+
+# ── Token expiry ──────────────────────────────────────────────────────────────
+# GitHub and GitLab say when a token expires. The date is cached, so warnings
+# cost no network call during Git operations. No token is stored here.
+GSU_EXPIRY_FILE="$GSU_CONFIG_DIR/expiry"
+
+# Keep the lines an awk condition accepts.
+_expiry_keep() {
+  local condition="$1" tmp
+  shift
+  [[ -f "$GSU_EXPIRY_FILE" ]] || return 0
+  tmp=$(mktemp "$GSU_CONFIG_DIR/.expiry.XXXXXX") || return 1
+  awk -F'|' "$@" "$condition" "$GSU_EXPIRY_FILE" > "$tmp" && mv "$tmp" "$GSU_EXPIRY_FILE"
+}
+
+# _expiry_forget <key> [service [label]]
+_expiry_forget() {
+  _expiry_keep '!($1 == k && (s == "" || $2 == s) && (l == "" || $3 == l))' \
+    -v k="$1" -v s="${2:-}" -v l="${3:-}"
+}
+
+# _expiry_record <key> <service> <label> <YYYY-MM-DD, or empty for none>
+_expiry_record() {
+  _expiry_forget "$1" "$2" "$3"
+  [[ "$4" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 0
+  printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >> "$GSU_EXPIRY_FILE"
+  chmod 600 "$GSU_EXPIRY_FILE"
+}
+
+_expiry_date() {
+  [[ -f "$GSU_EXPIRY_FILE" ]] || return 1
+  awk -F'|' -v k="$1" -v s="$2" -v l="$3" \
+    '$1 == k && $2 == s && $3 == l { print $4; f = 1 } END { exit !f }' "$GSU_EXPIRY_FILE"
+}
+
+# Whole days from today until a date (negative once it has passed).
+_days_until() {
+  awk -v a="${GSU_TODAY:-$(date -u +%Y-%m-%d)}" -v b="$1" '
+    function day(d,   p, y, m) {
+      split(d, p, "-"); y = p[1]; m = p[2]
+      if (m < 3) { y--; m += 12 }
+      return 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (m - 3) + 2) / 5) + p[3]
+    }
+    BEGIN { print day(b) - day(a) }'
+}
+
+# Prints a warning when a token has expired or is about to.
+_expiry_warning() {
+  local key="$1" service="$2" label="$3" date days limit
+  date=$(_expiry_date "$key" "$service" "$label") || return 1
+  days=$(_days_until "$date")
+  limit=$(git config --get gsu.expiryWarnDays 2>/dev/null)
+  [[ "$limit" =~ ^[0-9]+$ ]] || limit=14
+  if (( days < 0 )); then
+    printf "the %s token of '%s' expired on %s: gsu token %s %s" \
+      "$service" "$key" "$date" "$key" "$service"
+  elif (( days <= limit )); then
+    printf "the %s token of '%s' expires in %s day(s), on %s" "$service" "$key" "$days" "$date"
+  else
+    return 1
+  fi
+}
+
+# Ask the service and remember the answer. Silent when it cannot be asked.
+_expiry_check() {
+  local key="$1" service="$2" label="$3" token="$4" date=""
+  case "$service" in
+    github)
+      _github_api "$token" GET /user || return 0
+      [[ "$API_STATUS" == "200" ]] || return 0
+      date="${API_EXPIRES:0:10}"
+      ;;
+    gitlab)
+      _api_request "$token" GET https://gitlab.com/api/v4/personal_access_tokens/self || return 0
+      [[ "$API_STATUS" == "200" ]] || return 0
+      date=$(_json_string expires_at "$API_BODY")
+      ;;
+    *) return 0 ;;
+  esac
+  _expiry_record "$key" "$service" "$label" "$date"
+}
+
+_expiry_refresh() {
+  local key="$1" line service label token
+  line=$(_find_user "$key")
+  for service in github gitlab; do
+    while IFS= read -r label; do
+      token=$(_keyring_call get "$key" "$service" "$label" 2>/dev/null) || continue
+      [[ -n "$token" ]] && _expiry_check "$key" "$service" "$label" "$token"
+    done < <(_field_token_labels "$(_get_field "$line" "$(_field_num "$service")")")
+  done
+}
+
+cmd_expiry() {
+  local key service label date warning
+  info "Asking GitHub and GitLab when your tokens expire..."
+  while IFS= read -r key; do
+    _expiry_refresh "$key"
+  done < <(_all_keys)
+  echo
+  hdr "  Token expiry"
+  if [[ -s "$GSU_EXPIRY_FILE" ]]; then
+    while IFS='|' read -r key service label date; do
+      if warning=$(_expiry_warning "$key" "$service" "$label"); then
+        warn "$warning"
+      else
+        echo "  $key ($service, $label): $date"
+      fi
+    done < "$GSU_EXPIRY_FILE"
+  else
+    echo "  No token reports an expiry date."
+  fi
+  echo
 }
 # Display labels and storage status without token values.
 _mask_tokens_field() {
@@ -1108,6 +1322,8 @@ cmd_remove() {
   }
 
   _owner_forget_key "$key"
+  _folder_forget_key "$key"
+  _expiry_forget "$key"
   # Clear current if it was the removed user
   local current; current=$(_get_current)
   [[ "$current" == "$key" ]] && echo "" > "$GSU_CURRENT_FILE"
@@ -1244,6 +1460,10 @@ cmd_token() {
   _install_credential_helper "$host"
   info "Git credential helper configured for $host."
   [[ "$service" == "github" ]] && _learn_login "$key" --refresh
+  _expiry_forget "$key" "$service" "$label"
+  _expiry_check "$key" "$service" "$label" "$token"
+  local warning
+  warning=$(_expiry_warning "$key" "$service" "$label") && warn "$warning"
   _auto_sync
   echo
   ok "Token set for ${BOLD}$service${NC} (user: $key, label: $label)"
@@ -1291,6 +1511,7 @@ cmd_token_remove() {
     die "Could not remove the token from the OS keyring; profile metadata was left unchanged."
   _set_field "$key" "$fnum" "$updated_field" ||
     die "Token was removed from the OS keyring but profile metadata could not be updated."
+  _expiry_forget "$key" "$service" "$label"
   [[ "$service" == "github" && -z "$updated_field" ]] && _owner_forget_login "$key"
   _auto_sync
   ok "Removed token '$label' from $service ($key)"
@@ -1648,6 +1869,7 @@ cmd_local() {
   git config --local user.email "$email"
   git config --local gsu.user "$key"
   _repo_unpin_machine
+  _scan_install_hook || true
 
   echo
   ok "Local identity set to ${BOLD}$key${NC} for this repo"
@@ -1764,22 +1986,38 @@ _auto_write_machine() {
   return 0
 }
 
+_auto_write_identity() {
+  git config --file "$1" user.name "$(_user_value "$2" 2)"
+  git config --file "$1" user.email "$(_user_value "$2" 3)"
+}
+
 _auto_write_rules() {
-  local work main host owner key source service file name glob url lower
+  local work main host owner key source service file name glob url lower path pattern
   work=$(mktemp -d "$GSU_CONFIG_DIR/.auto.XXXXXX") || return 1
   main="$work/auto.gitconfig"
   mkdir -p "$work/auto"
   printf '# Generated by gsu (gsu auto sync). Changes here are overwritten.\n' > "$main"
 
   if _auto_machine_on; then
+    # Later rules win in Git: folders first, then owners, then a URL username.
+    local folder_flag="gitdir" rules
+    _case_blind_paths && folder_flag="gitdir/i"
+    while IFS='|' read -r path key; do
+      _user_exists "$key" || continue
+      name="${key//[^A-Za-z0-9_.-]/_}.folder.gitconfig"
+      _auto_write_identity "$work/auto/$name" "$key"
+      pattern=$(_git_path "$path" | sed 's/[][*?\\]/\\&/g')
+      git config --file "$main" --add \
+        "includeIf.$folder_flag:${pattern%/}/.path" "auto/$name"
+    done < <(_folder_rules)
+    rules=$(_owner_rules)
     while IFS='|' read -r host owner key source; do
       service=$(_host_service "$host") || continue
       [[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
       name="${key//[^A-Za-z0-9_.-]/_}.$service.gitconfig"
       file="$work/auto/$name"
       if [[ ! -f "$file" ]]; then
-        git config --file "$file" user.name "$(_user_value "$key" 2)"
-        git config --file "$file" user.email "$(_user_value "$key" 3)"
+        _auto_write_identity "$file" "$key"
         # Sends owner/repo to the helper, so each push gets the exact account.
         git config --file "$file" "credential.https://$host.useHttpPath" true
       fi
@@ -1793,7 +2031,16 @@ _auto_write_rules() {
       git config --file "$main" "credential.https://$host/$owner.useHttpPath" true
       [[ "$lower" != "$owner" ]] &&
         git config --file "$main" "credential.https://$host/$lower.useHttpPath" true
-    done < <(_owner_rules)
+    done <<< "$rules"
+    # https://<user>@host/... pushes as that user, so commit as them too.
+    while IFS='|' read -r host owner key source; do
+      [[ "$source" == "map" ]] && continue
+      service=$(_host_service "$host") || continue
+      [[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
+      git config --file "$main" --add \
+        "includeIf.hasconfig:remote.*.url:https://$(_case_glob "$owner")@$host/**.path" \
+        "auto/${key//[^A-Za-z0-9_.-]/_}.$service.gitconfig"
+    done <<< "$rules"
   fi
 
   rm -rf "$GSU_AUTO_DIR"
@@ -1834,6 +2081,7 @@ _auto_sync() {
   if [[ "${1:-}" == "--lookup" ]]; then
     while IFS= read -r key; do
       _learn_login "$key"
+      _expiry_refresh "$key"
     done < <(_all_keys)
   fi
   _auto_write_rules || { warn "Could not write the automatic switching rules."; return 1; }
@@ -1974,22 +2222,225 @@ cmd_owner() {
   esac
 }
 
+# ── Secret scan before push ───────────────────────────────────────────────────
+# A pre-push hook placed in each repository gsu serves. The credential helper
+# runs before Git calls pre-push, so even a first push over HTTPS is covered.
+# An existing pre-push hook is kept and still runs.
+
+# "kind=extended regular expression"; a kind never contains "=".
+_secret_patterns() {
+  cat <<'PATTERNS'
+private key=-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----
+GitHub token=(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})
+GitLab token=glpat-[A-Za-z0-9_-]{20,}
+AWS access key=(^|[^A-Z0-9])(AKIA|ASIA)[0-9A-Z]{16}($|[^A-Z0-9])
+Google API key=AIza[0-9A-Za-z_-]{35}
+Slack token=xox[abprs]-[0-9]{6,}-[0-9A-Za-z-]{10,}
+Stripe live key=[rs]k_live_[0-9A-Za-z]{20,}
+Anthropic key=sk-ant-[A-Za-z0-9_-]{40,}
+OpenAI key=(^|[^A-Za-z0-9_-])sk-(proj-)?[A-Za-z0-9_-]{40,}
+npm token=npm_[A-Za-z0-9]{36}
+password in a URL=(postgres|postgresql|mysql|mongodb(\+srv)?|redis|rediss|amqp|amqps|ftp|https?)://[^/:@[:space:]"']+:[^/@[:space:]"'$<>{}*]{8,}@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+
+PATTERNS
+}
+
+_scan_on() {
+  [[ ! -f "$GSU_CONFIG_DIR/scan.off" ]] &&
+    [[ "$(git config --type=bool --get gsu.scan 2>/dev/null)" != "false" ]]
+}
+
+# Reads `git log -p` and prints "commit<TAB>file<TAB>line<TAB>added text".
+_added_lines() {
+  awk '
+    /^gsu-commit / { commit = $2; hunk = 0; next }
+    /^diff --git / { hunk = 0; next }
+    !hunk && /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); next }
+    /^@@ / { split($3, at, ","); line = substr(at[1], 2) + 0; hunk = 1; next }
+    hunk && /^\+/ { print commit "\t" file "\t" line "\t" substr($0, 2); line++ }
+  '
+}
+
+# Paths listed (as shell globs) in .gsu-scan-ignore are not reported.
+_scan_ignored() {
+  local file="$1" top glob
+  top=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
+  [[ -f "$top/.gsu-scan-ignore" ]] || return 1
+  while IFS= read -r glob; do
+    [[ -z "$glob" || "$glob" == \#* ]] && continue
+    # shellcheck disable=SC2053
+    [[ "$file" == $glob ]] && return 0
+  done < "$top/.gsu-scan-ignore"
+  return 1
+}
+
+# _scan_commits <git log revision arguments...>  — returns 1 when it finds something.
+# Never prints the secret itself, only where it is.
+_scan_commits() {
+  local patterns all commit file line text entry found=0 merges=""
+  patterns=$(_secret_patterns)
+  all=$(printf '%s\n' "$patterns" | sed 's/^[^=]*=//' | paste -sd'|' -)
+  git log --diff-merges=remerge -n 0 HEAD >/dev/null 2>&1 && merges="--diff-merges=remerge"
+  while IFS=$'\t' read -r commit file line text; do
+    [[ "$text" == *gsu:allow* ]] && continue
+    _scan_ignored "$file" && continue
+    while IFS= read -r entry; do
+      if printf '%s\n' "$text" | grep -Eq -- "${entry#*=}"; then
+        warn "possible ${entry%%=*} in $file line $line (commit $commit)" >&2
+        found=1
+        break
+      fi
+    done <<< "$patterns"
+  done < <(git -c core.quotepath=false log -p -U0 --no-color --no-ext-diff --no-textconv \
+    --src-prefix=a/ --dst-prefix=b/ --format='gsu-commit %h' $merges "$@" -- 2>/dev/null |
+    _added_lines | LC_ALL=C grep -aE -- "$all")
+  return "$found"
+}
+
+# What Git's pre-push hook gives us: remote name, then one line per ref.
+_scan_pre_push() {
+  local remote="${1:-}" local_sha remote_sha status=0 range
+  _scan_on || return 0
+  [[ "${GSU_SKIP_SCAN:-}" == "1" ]] && return 0
+  git remote get-url "$remote" >/dev/null 2>&1 || remote=""
+  while read -r _ local_sha _ remote_sha; do
+    [[ -n "$local_sha" && ! "$local_sha" =~ ^0+$ ]] || continue
+    if [[ ! "$remote_sha" =~ ^0+$ ]] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+      range=("$remote_sha..$local_sha")
+    else
+      range=("$local_sha" --not "--remotes${remote:+=$remote}")
+    fi
+    _scan_commits "${range[@]}" || status=1
+  done
+  if [[ "$status" -ne 0 ]]; then
+    err "gsu stopped the push: it looks like it contains a secret."
+    echo "  Remove it from those commits and change the secret if it was real." >&2
+    echo "  False alarm: add 'gsu:allow' to the line, or run GSU_SKIP_SCAN=1 git push" >&2
+    echo "  Turn the scan off: gsu scan off [--repo]" >&2
+  fi
+  return "$status"
+}
+
+_hook_path() {
+  local common
+  common=$(git rev-parse --git-common-dir 2>/dev/null) || return 1
+  printf '%s/hooks/pre-push' "$common"
+}
+
+# Put the hook in the current repository. Returns 1 when it cannot be there.
+_scan_install_hook() {
+  local hook
+  _scan_on || return 0
+  hook=$(_hook_path) || return 1
+  # Not during a clone: tools such as Git LFS add their own hook at checkout.
+  git rev-parse --verify -q HEAD >/dev/null 2>&1 || return 1
+  # Another hooks folder (husky, a shared one) is that tool's to manage.
+  [[ -z "$(git config --get core.hooksPath 2>/dev/null)" ]] || return 1
+  grep -q 'gsu-pre-push' "$hook" 2>/dev/null && return 0
+  mkdir -p "${hook%/*}" 2>/dev/null || return 1
+  if [[ -e "$hook" ]]; then
+    [[ -e "$hook.before-gsu" ]] && return 1
+    mv "$hook" "$hook.before-gsu" || return 1
+  fi
+  cat > "$hook" <<'HOOK'
+#!/bin/sh
+# gsu-pre-push: scans for secrets before a push (turn off: gsu scan off).
+input=$(cat)
+gsu="${GSU_INSTALL_DIR:-$HOME/.local/bin}/gsu"
+[ -x "$gsu" ] || gsu=$(command -v gsu)
+if [ -n "$gsu" ] && [ -n "$input" ]; then
+  printf '%s\n' "$input" | "$gsu" scan --pre-push "$@" || exit 1
+fi
+previous="$0.before-gsu"
+if [ ! -x "$previous" ]; then
+  # Git LFS cannot add its own hook beside this one, so upload its files here.
+  if [ -d "$(git rev-parse --git-common-dir)/lfs" ] && command -v git-lfs >/dev/null; then
+    previous=lfs_pre_push
+    lfs_pre_push() { git lfs pre-push "$@"; }
+  else
+    exit 0
+  fi
+fi
+if [ -n "$input" ]; then
+  printf '%s\n' "$input" | "$previous" "$@"
+else
+  "$previous" "$@" </dev/null
+fi
+HOOK
+  chmod 755 "$hook"
+}
+
+_hook_present() { grep -q 'gsu-pre-push' "$(_hook_path)" 2>/dev/null; }
+
+cmd_scan() {
+  local action="${1:-run}" scope="${2:-}"
+  if [[ "$action" == "--pre-push" ]]; then
+    shift
+    _scan_pre_push "$@"
+    return
+  fi
+  [[ -z "$scope" || "$scope" == "--repo" ]] || die "Usage: gsu scan [on|off] [--repo]"
+  if [[ "$action" == "run" || "$scope" == "--repo" ]]; then
+    git rev-parse --git-dir >/dev/null 2>&1 || die "Not in a git repository."
+  fi
+  case "$action" in
+    run)
+      info "Scanning commits that are not on a remote yet..."
+      _scan_commits HEAD --not --remotes || die "Found something that looks like a secret."
+      ok "No secrets found."
+      ;;
+    off)
+      if [[ "$scope" == "--repo" ]]; then
+        git config --local gsu.scan false
+        ok "Secret scan is off for this repository."
+      else
+        : > "$GSU_CONFIG_DIR/scan.off"
+        ok "Secret scan is off for this machine."
+      fi
+      ;;
+    on)
+      if [[ "$scope" == "--repo" ]]; then
+        git config --local --unset gsu.scan 2>/dev/null || true
+      else
+        rm -f "$GSU_CONFIG_DIR/scan.off"
+      fi
+      if ! _scan_on; then
+        warn "Still off (gsu scan on, and gsu scan on --repo)."
+      elif git rev-parse --git-dir >/dev/null 2>&1 && ! _scan_install_hook; then
+        warn "This repository uses its own hooks folder. Add to its pre-push hook:"
+        echo '  gsu scan --pre-push "$@"'
+      else
+        ok "Secret scan is on."
+      fi
+      ;;
+    *) die "Usage: gsu scan [on|off] [--repo]" ;;
+  esac
+}
+
 # ── GitHub API ────────────────────────────────────────────────────────────────
 
-# _github_api <token> <method> <path> [json]  — sets API_STATUS and API_BODY.
-# The token goes to curl on stdin, so it never appears in the process list.
-_github_api() {
-  local token="$1" method="$2" path="$3" body="${4:-}" response
-  local args=(-sS -K - -m 20 -X "$method" -H "Accept: application/vnd.github+json"
-    -H "User-Agent: gsu" -w '\n%{http_code}')
-  API_STATUS="000" API_BODY=""
+# _api_request <token> <method> <url> [json]  — sets API_STATUS, API_BODY and
+# API_EXPIRES. The token goes to curl on stdin, never into the process list.
+_api_request() {
+  local token="$1" method="$2" url="$3" body="${4:-}" response headers
+  API_STATUS="000" API_BODY="" API_EXPIRES=""
   command -v curl >/dev/null 2>&1 || return 1
   [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  headers=$(mktemp "$GSU_CONFIG_DIR/.headers.XXXXXX") || return 1
+  local args=(-sS -K - -m 20 -X "$method" -D "$headers" -H "User-Agent: gsu"
+    -H "Accept: application/json" -w '\n%{http_code}')
   [[ -n "$body" ]] && args+=(--data "$body")
   response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-    curl "${args[@]}" "https://api.github.com$path" 2>/dev/null) || return 1
+    curl "${args[@]}" "$url" 2>/dev/null) || { rm -f "$headers"; return 1; }
   API_STATUS="${response##*$'\n'}"
   API_BODY="${response%$'\n'*}"
+  API_EXPIRES=$(tr -d '\r' < "$headers" |
+    awk -F': ' 'tolower($1) == "github-authentication-token-expiration" { print $2 }')
+  rm -f "$headers"
+}
+
+# _github_api <token> <method> <path> [json]
+_github_api() {
+  _api_request "$1" "$2" "https://api.github.com$3" "${4:-}"
 }
 
 _json_string() {
@@ -2087,6 +2538,31 @@ _doctor_token() {
   fi
 }
 
+_doctor_scan() {
+  if ! _scan_on; then
+    warn "The secret scan before push is off (gsu scan on)."
+  elif _hook_present; then
+    ok "Pushes from here are scanned for secrets."
+  elif [[ "$1" -eq 1 ]] && _scan_install_hook; then
+    ok "Fixed: added the secret scan to this repository."
+  elif [[ -n "$(git config --get core.hooksPath 2>/dev/null)" ]]; then
+    warn "Own hooks folder: add 'gsu scan --pre-push \"\$@\"' to its pre-push hook."
+  else
+    info "The secret scan is added on the first push over HTTPS (now: gsu doctor --fix)."
+  fi
+}
+
+_doctor_expiry() {
+  local key="$1" service="$2" label warning
+  label=$(_token_label "$(_user_value "$key" "$(_field_num "$service")")") || return 0
+  _expiry_refresh "$key"
+  if warning=$(_expiry_warning "$key" "$service" "$label"); then
+    _problem "$warning"
+  elif warning=$(_expiry_date "$key" "$service" "$label"); then
+    info "That token expires on $warning."
+  fi
+}
+
 cmd_doctor() {
   local fix=0 url host owner repo email name source commit_keys push_key="" owner_key="" helper
   [[ "${1:-}" == "--fix" ]] && fix=1
@@ -2104,8 +2580,21 @@ cmd_doctor() {
   fi
   _auto_repo_on || warn "Automatic switching is off for this repository (gsu auto on --repo)."
 
+  name=$(git config user.name 2>/dev/null)
+  email=$(git config user.email 2>/dev/null)
+  source=$(git config --show-origin --get user.email 2>/dev/null | cut -f1)
+  case "$source" in
+    *"$(basename "$GSU_CONFIG_DIR")/auto/machine"*) source="machine-wide user" ;;
+    *.folder.gitconfig) source="folder rule" ;;
+    *"$(basename "$GSU_CONFIG_DIR")/auto/"*) source="owner rule" ;;
+    file:.git/config|*/.git/config) source="set in this repository" ;;
+    *) source="machine-wide setting" ;;
+  esac
+  commit_keys=$(_email_keys "$email" | tr '\n' ' ')
+  _doctor_scan "$fix"
+
   if ! url=$(_repo_remote_url) || ! _parse_remote "$url"; then
-    info "No remote yet. Commits use: $(git config user.name) <$(git config user.email)>"
+    info "No remote yet. Commits use: $name <$email>  [user: ${commit_keys:-none }— $source]"
     echo
     [[ "$DOCTOR_PROBLEMS" -eq 0 ]]
     return
@@ -2114,17 +2603,6 @@ cmd_doctor() {
   local protocol="$REMOTE_PROTO"
   info "Remote: $host/$owner/$repo ($protocol)"
   owner_key=$(_owner_key "$host" "$owner")
-
-  name=$(git config user.name 2>/dev/null)
-  email=$(git config user.email 2>/dev/null)
-  source=$(git config --show-origin --get user.email 2>/dev/null | cut -f1)
-  case "$source" in
-    *"$(basename "$GSU_CONFIG_DIR")/auto/machine"*) source="machine-wide user" ;;
-    *"$(basename "$GSU_CONFIG_DIR")/auto/"*) source="owner rule" ;;
-    file:.git/config|*/.git/config) source="set in this repository" ;;
-    *) source="machine-wide setting" ;;
-  esac
-  commit_keys=$(_email_keys "$email" | tr '\n' ' ')
   info "Commits as: $name <$email>  [user: ${commit_keys:-none }— $source]"
 
   if [[ "$protocol" != "https" ]]; then
@@ -2144,6 +2622,7 @@ cmd_doctor() {
       push_key="$PICKED_KEY"
       info "Pushes as: $push_key"
       [[ "$service" == "github" ]] && _doctor_token "$push_key" "$owner" "$repo"
+      _doctor_expiry "$push_key" "$service"
     else
       _problem "gsu has no token for this repository: gsu token ${owner_key:-<key>} $service"
     fi
@@ -2198,6 +2677,8 @@ cmd_repo() {
   [[ -z "$owner" || "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || die "Invalid owner: $owner"
 
   [[ -n "$key" ]] || key=$(_owner_key github.com "$owner")
+  # in a plain folder, its folder rule
+  [[ -n "$key" ]] || git rev-parse --git-dir >/dev/null 2>&1 || key=$(_folder_key)
   # otherwise whoever commits here (local identity, owner rule or machine user)
   [[ -n "$key" ]] || key=$(_email_keys "$(git config user.email 2>/dev/null)" | head -n1)
   [[ -n "$key" ]] || key=$(_get_current)
@@ -2261,6 +2742,9 @@ _gsu() {
     'credential:Configure Git credential helper'
     'auto:Automatic account switching'
     'owner:Map a repository owner to a user'
+    'folder:Account for a folder'
+    'scan:Secret scan before push'
+    'expiry:When tokens expire'
     'doctor:Check which account this repo uses'
     'repo:Create a GitHub repository'
     'local:Set per-repo git identity'
@@ -2300,6 +2784,10 @@ _gsu() {
           compadd -- --fix ;;
         repo)
           compadd create ;;
+        folder)
+          compadd list add remove ;;
+        scan)
+          compadd on off ;;
         export)
           _files ;;
         import)
@@ -2332,7 +2820,7 @@ _gsu_completions() {
   local prev="${COMP_WORDS[COMP_CWORD-1]}"
   local cmd="${COMP_WORDS[1]}"
 
-  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help"
+  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner folder scan expiry doctor repo local local-clear export import update version completions help"
   local user_keys; user_keys=$(gsu _keys 2>/dev/null | tr '\n' ' ')
   local services="github gitlab bitbucket azure"
 
@@ -2363,6 +2851,10 @@ _gsu_completions() {
         COMPREPLY=($(compgen -W "list add remove" -- "$cur")) ;;
       doctor)
         COMPREPLY=($(compgen -W "--fix" -- "$cur")) ;;
+      folder)
+        COMPREPLY=($(compgen -W "list add remove" -- "$cur")) ;;
+      scan)
+        COMPREPLY=($(compgen -W "on off" -- "$cur")) ;;
       repo)
         COMPREPLY=($(compgen -W "create" -- "$cur")) ;;
     esac
@@ -2396,7 +2888,7 @@ function __gsu_users
 end
 
 function __gsu_no_subcommand
-    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help
+    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner folder scan expiry doctor repo local local-clear export import update version completions help
     not __fish_seen_subcommand_from $cmds
 end
 
@@ -2424,6 +2916,9 @@ complete -c gsu -n "__fish_seen_subcommand_from migrate-tokens" -a "--legacy"
 complete -c gsu -n "__gsu_no_subcommand" -a "credential"   -d "Configure Git credentials"
 complete -c gsu -n "__gsu_no_subcommand" -a "auto"         -d "Automatic account switching"
 complete -c gsu -n "__gsu_no_subcommand" -a "owner"        -d "Map an owner to a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "folder"       -d "Account for a folder"
+complete -c gsu -n "__gsu_no_subcommand" -a "scan"         -d "Secret scan before push"
+complete -c gsu -n "__gsu_no_subcommand" -a "expiry"       -d "When tokens expire"
 complete -c gsu -n "__gsu_no_subcommand" -a "doctor"       -d "Check this repo's account"
 complete -c gsu -n "__gsu_no_subcommand" -a "repo"         -d "Create a GitHub repository"
 complete -c gsu -n "__gsu_no_subcommand" -a "local"        -d "Per-repo identity"
@@ -2459,6 +2954,8 @@ complete -c gsu -n "__fish_seen_subcommand_from auto" -a "status on off sync"
 complete -c gsu -n "__fish_seen_subcommand_from owner" -a "list add remove"
 complete -c gsu -n "__fish_seen_subcommand_from doctor" -a "--fix"
 complete -c gsu -n "__fish_seen_subcommand_from repo" -a "create"
+complete -c gsu -n "__fish_seen_subcommand_from folder" -a "list add remove"
+complete -c gsu -n "__fish_seen_subcommand_from scan" -a "on off"
 GSU_COMPLETION_EOF
 }
 
@@ -2502,9 +2999,16 @@ cmd_help() {
   echo "  gsu auto sync [--lookup]          Rebuild the rules (--lookup asks GitHub logins)"
   echo "  gsu owner add <owner> <key>       Use <key> for an organisation or other owner"
   echo "  gsu owner remove <owner>          Forget that"
+  echo "  gsu folder add <folder> <key>     User for repos there with no known owner"
+  echo "  gsu folder [list|remove <folder>] Show or delete folder rules"
   echo "  gsu doctor [--fix]                Check which account this repo commits/pushes as"
   echo "  gsu repo create <[owner/]name>    Create a private GitHub repository"
   echo "      [--public] [--user <key>] [--add-remote]"
+  echo
+  echo -e "${BOLD}SAFETY${NC}"
+  echo "  gsu scan                          Look for secrets in unpushed commits"
+  echo "  gsu scan off | on [--repo]        Turn the pre-push scan off/on (on by default)"
+  echo "  gsu expiry                        When your tokens expire"
   echo
   echo -e "${BOLD}IMPORT / EXPORT${NC}"
   echo "  gsu export  [file]                Export users (tokens masked)"
@@ -2542,7 +3046,7 @@ main() {
   local cmd="${1:-}"
 
   case "$cmd" in
-    credential|_keys|version|-v|--version|help|-h|--help|completions|completion|update|auto|export) ;;
+    credential|scan|_keys|version|-v|--version|help|-h|--help|completions|completion|update|auto|export) ;;
     *) _migrate_legacy; _auto_ensure ;;
   esac
 
@@ -2563,6 +3067,9 @@ main() {
     owner|owners)             shift; cmd_owner "$@" ;;
     doctor)                   shift; cmd_doctor "$@" ;;
     repo)                     shift; cmd_repo "$@" ;;
+    folder|folders)           shift; cmd_folder "$@" ;;
+    scan)                     shift; cmd_scan "$@" ;;
+    expiry)                   cmd_expiry ;;
     local)                    cmd_local "${2:-}" ;;
     local-clear)              cmd_local_clear ;;
     export)                   cmd_export "${2:-}" ;;

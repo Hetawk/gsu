@@ -72,28 +72,26 @@ _configure_user_credential_helpers() {
   done
 }
 
+# The label whose token is used: "personal", else the first one.
+_token_label() {
+  local labels
+  labels=$(_field_token_labels "$1")
+  if printf '%s\n' "$labels" | grep -qx personal; then
+    echo personal
+  else
+    printf '%s\n' "$labels" | grep -m1 .
+  fi
+}
+
 _credential_token() {
   local key="$1" service="$2" field="$3"
-  local entry label token_entry selected_label="" first_label="" value
+  local selected_label value
 
   if _field_has_plaintext "$field"; then
     err "Plaintext tokens found for '$key'/$service. Run 'gsu migrate-tokens' before using them."
     return 2
   fi
-  while IFS= read -r token_entry; do
-    entry="$token_entry"
-    [[ "$entry" == *=* ]] || continue
-    label="${entry%%=*}"
-    _valid_token_label "$label" || continue
-    [[ -n "$first_label" ]] || first_label="$label"
-    if [[ "$label" == "personal" ]]; then
-      selected_label="$label"
-      break
-    fi
-  done < <(printf '%s\n' "$field" | tr ',' '\n')
-
-  [[ -n "$selected_label" ]] || selected_label="$first_label"
-  [[ -n "$selected_label" ]] || return 1
+  selected_label=$(_token_label "$field") || return 1
   value=$(_keyring_call get "$key" "$service" "$selected_label") || return $?
   [[ -n "$value" ]] || return 1
   printf '%s' "$value"
@@ -142,6 +140,11 @@ cmd_credential() {
         *)             return 0 ;;
       esac
 
+      # Git runs pre-push after this, so the repository is covered in time.
+      if [[ -z "$path" ]] || _repo_has_remote "$host" "${path#/}"; then
+        _scan_install_hook >/dev/null 2>&1
+      fi
+
       local status=0
       _pick_account "$service" "$host" "$path" "$username" "$force_repo" || {
         status=$?
@@ -149,6 +152,10 @@ cmd_credential() {
         return "$status"
       }
       _warn_other_account "$service" "$host" "$path" "$PICKED_KEY"
+      local label warning
+      label=$(_token_label "$(_user_value "$PICKED_KEY" "$(_field_num "$service")")")
+      warning=$(_expiry_warning "$PICKED_KEY" "$service" "$label") &&
+        echo "gsu: warning: $warning" >&2
 
       if [[ -z "$username" ]]; then
         case "$service" in

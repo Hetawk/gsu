@@ -21,7 +21,12 @@ token=$(sed -n 's/^header = "Authorization: Bearer \(.*\)"$/\1/p')
 login="${token%-token}"
 url="${!#}"
 method=GET
-while [[ $# -gt 0 ]]; do [[ "$1" == "-X" ]] && method="$2"; shift; done
+while [[ $# -gt 0 ]]; do
+  [[ "$1" == "-X" ]] && method="$2"
+  [[ "$1" == "-D" ]] && printf 'github-authentication-token-expiration: %s 00:00:00 UTC\r\n' \
+    "${FAKE_EXPIRES:-2099-01-01}" > "$2"
+  shift
+done
 case "$token" in *-token) ;; *) printf '{"message":"Bad credentials"}\n401'; exit 0 ;; esac
 case "$method ${url#https://api.github.com}" in
   "GET /user") printf '{"login": "%s", "id": 1}\n200' "$login" ;;
@@ -165,5 +170,81 @@ git -C "$TMP_DIR/alice" config --add credential.https://github.com.helper ''
 git -C "$TMP_DIR/alice" config --add credential.https://github.com.helper \
   '!"$HOME/.local/bin/git-credential-gsu-local"'
 expect "old per-repo helper" "$(token_in alice https://github.com/AliceGH/app.git)" AliceGH-token
+
+# name and email follow the account, including a username in the URL
+expect "name follows" "$(git -C "$TMP_DIR/alice" config user.name)" "Alice Example"
+new_repo named https://acme@github.com/AliceGH/app.git
+expect "URL username identity" "$(email_in named)" bot@acme.example
+
+# folder rules: only for repositories whose owner is not yours; deepest wins
+mkdir -p "$TMP_DIR/projects/inner [x]"
+expect "no default folder rules" "$(gsu_ folder list | grep -c ' → acme')" 0
+gsu_ folder add "$TMP_DIR/projects" work >/dev/null
+gsu_ folder add "$TMP_DIR/projects/inner [x]" acme >/dev/null
+new_project() { git init -q "$TMP_DIR/$1"; }
+new_project projects/fresh
+new_project "projects/inner [x]/deep"
+new_project elsewhere
+expect "folder identity" "$(email_in projects/fresh)" alice@example.com
+expect "deepest folder" "$(email_in "projects/inner [x]/deep")" bot@acme.example
+expect "outside the folder" "$(email_in elsewhere)" bob@example.com
+new_repo projects/theirs https://github.com/stranger/lib.git
+new_repo projects/bobs https://github.com/bob/lib.git
+expect "folder token" "$(token_in projects/theirs https://github.com/stranger/lib.git)" AliceGH-token
+expect "owner beats folder" "$(email_in projects/bobs)" bob@example.com
+expect "owner token beats folder" "$(token_in projects/bobs https://github.com/bob/lib.git)" bob-token
+gsu_ folder remove "$TMP_DIR/projects/inner [x]" >/dev/null
+gsu_ folder remove "$TMP_DIR/projects" >/dev/null
+expect "folder rule removed" "$(email_in projects/fresh)" bob@example.com
+
+# token expiry, as the service reports it
+printf 'y\n' | FAKE_EXPIRES=2030-03-10 gsu_ expiry >/dev/null
+# Only the warning (stderr) is wanted.
+# shellcheck disable=SC2069
+ask() { (cd "$TMP_DIR/alice" && printf 'protocol=https\nhost=github.com\n\n' |
+  GSU_TODAY="$1" gsu_ credential get 2>&1 >/dev/null); }
+contains "expiring soon" "$(ask 2030-03-01)" "expires in 9 day(s)"
+contains "expired" "$(ask 2030-04-01)" "expired on 2030-03-10"
+expect "not yet" "$(ask 2030-01-01)" ""
+
+# secret scan: added by the credential helper, blocks, keeps an existing hook
+git init -q --bare "$TMP_DIR/server.git"
+new_repo scan https://github.com/AliceGH/scan.git
+git -C "$TMP_DIR/scan" remote add local "$TMP_DIR/server.git"
+printf '#!/bin/sh\ncat >> "%s"\n' "$TMP_DIR/previous.log" > "$TMP_DIR/scan/.git/hooks/pre-push"
+chmod +x "$TMP_DIR/scan/.git/hooks/pre-push"
+token_in scan https://github.com/AliceGH/scan.git >/dev/null
+lacks "not during a clone" "$(<"$TMP_DIR/scan/.git/hooks/pre-push")" gsu-pre-push
+git -C "$TMP_DIR/scan" commit -q --allow-empty -m start
+token_in scan https://github.com/AliceGH/scan.git >/dev/null
+contains "hook installed" "$(<"$TMP_DIR/scan/.git/hooks/pre-push")" gsu-pre-push
+commit() { (cd "$TMP_DIR/scan" && printf '%s\n' "$2" >> "$1" && git add "$1" && git commit -qm "$1"); }
+push() { git -C "$TMP_DIR/scan" push local HEAD:main 2>&1; }
+commit clean.txt "nothing to see"
+push >/dev/null || fail "clean push was blocked"
+contains "previous hook still runs" "$(<"$TMP_DIR/previous.log")" refs/heads/main
+# built here so this file holds no secret-shaped text
+fake="ghp_$(printf 'a%.0s' {1..36})"
+commit app.env "TOKEN=$fake"
+out=$(push) && fail "a token was pushed"
+contains "says where" "$out" "possible GitHub token in app.env line 1"
+lacks "never prints the secret" "$out" "$fake"
+(cd "$TMP_DIR/scan" && gsu_ scan >/dev/null 2>&1) && fail "manual scan missed it"
+(cd "$TMP_DIR/scan" && gsu_ scan off --repo >/dev/null)
+git -C "$TMP_DIR/scan" push --dry-run local HEAD:main >/dev/null 2>&1 || fail "scan off still blocks"
+(cd "$TMP_DIR/scan" && gsu_ scan on --repo >/dev/null)
+gsu_ scan off >/dev/null
+git -C "$TMP_DIR/scan" push --dry-run local HEAD:main >/dev/null 2>&1 || fail "machine off still blocks"
+gsu_ scan on >/dev/null
+(cd "$TMP_DIR/scan" && git rm -q app.env && git commit -qm remove)
+push >/dev/null && fail "a secret left in history was pushed"
+(cd "$TMP_DIR/scan" && git reset -q --hard HEAD~2)
+word=PRIVATE
+commit key.txt "-----BEGIN OPENSSH $word KEY-----"
+push >/dev/null && fail "a private key was pushed"
+(cd "$TMP_DIR/scan" && git reset -q --hard HEAD~1)
+commit sample.txt "TOKEN=$fake # gsu:allow"
+commit docs.md "postgres://user:\${PASSWORD}@db.example.com/app"
+push >/dev/null || fail "an allowed line or placeholder was blocked"
 
 printf '✓ Automatic switching tests passed\n'

@@ -6,7 +6,7 @@ function __gsu_users
 end
 
 function __gsu_no_subcommand
-    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help
+    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner folder scan expiry doctor repo local local-clear export import update version completions help
     not __fish_seen_subcommand_from $cmds
 end
 
@@ -34,6 +34,9 @@ complete -c gsu -n "__fish_seen_subcommand_from migrate-tokens" -a "--legacy"
 complete -c gsu -n "__gsu_no_subcommand" -a "credential"   -d "Configure Git credentials"
 complete -c gsu -n "__gsu_no_subcommand" -a "auto"         -d "Automatic account switching"
 complete -c gsu -n "__gsu_no_subcommand" -a "owner"        -d "Map an owner to a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "folder"       -d "Account for a folder"
+complete -c gsu -n "__gsu_no_subcommand" -a "scan"         -d "Secret scan before push"
+complete -c gsu -n "__gsu_no_subcommand" -a "expiry"       -d "When tokens expire"
 complete -c gsu -n "__gsu_no_subcommand" -a "doctor"       -d "Check this repo's account"
 complete -c gsu -n "__gsu_no_subcommand" -a "repo"         -d "Create a GitHub repository"
 complete -c gsu -n "__gsu_no_subcommand" -a "local"        -d "Per-repo identity"
@@ -69,3 +72,5 @@ complete -c gsu -n "__fish_seen_subcommand_from auto" -a "status on off sync"
 complete -c gsu -n "__fish_seen_subcommand_from owner" -a "list add remove"
 complete -c gsu -n "__fish_seen_subcommand_from doctor" -a "--fix"
 complete -c gsu -n "__fish_seen_subcommand_from repo" -a "create"
+complete -c gsu -n "__fish_seen_subcommand_from folder" -a "list add remove"
+complete -c gsu -n "__fish_seen_subcommand_from scan" -a "on off"

@@ -169,7 +169,10 @@ _account_candidates() {
       _repo_identity_key "$host" "$owner"
     fi
   fi
-  [[ "$auto" -eq 1 ]] && _owner_key "$host" "$owner"
+  if [[ "$auto" -eq 1 ]]; then
+    _owner_key "$host" "$owner"
+    _folder_key
+  fi
   printf '%s\n' "$(_get_current)"
 }
 

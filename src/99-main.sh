@@ -12,7 +12,7 @@ main() {
   local cmd="${1:-}"
 
   case "$cmd" in
-    credential|_keys|version|-v|--version|help|-h|--help|completions|completion|update|auto|export) ;;
+    credential|scan|_keys|version|-v|--version|help|-h|--help|completions|completion|update|auto|export) ;;
     *) _migrate_legacy; _auto_ensure ;;
   esac
 
@@ -33,6 +33,9 @@ main() {
     owner|owners)             shift; cmd_owner "$@" ;;
     doctor)                   shift; cmd_doctor "$@" ;;
     repo)                     shift; cmd_repo "$@" ;;
+    folder|folders)           shift; cmd_folder "$@" ;;
+    scan)                     shift; cmd_scan "$@" ;;
+    expiry)                   cmd_expiry ;;
     local)                    cmd_local "${2:-}" ;;
     local-clear)              cmd_local_clear ;;
     export)                   cmd_export "${2:-}" ;;

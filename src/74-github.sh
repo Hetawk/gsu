@@ -1,20 +1,29 @@
 
 # ── GitHub API ────────────────────────────────────────────────────────────────
 
-# _github_api <token> <method> <path> [json]  — sets API_STATUS and API_BODY.
-# The token goes to curl on stdin, so it never appears in the process list.
-_github_api() {
-  local token="$1" method="$2" path="$3" body="${4:-}" response
-  local args=(-sS -K - -m 20 -X "$method" -H "Accept: application/vnd.github+json"
-    -H "User-Agent: gsu" -w '\n%{http_code}')
-  API_STATUS="000" API_BODY=""
+# _api_request <token> <method> <url> [json]  — sets API_STATUS, API_BODY and
+# API_EXPIRES. The token goes to curl on stdin, never into the process list.
+_api_request() {
+  local token="$1" method="$2" url="$3" body="${4:-}" response headers
+  API_STATUS="000" API_BODY="" API_EXPIRES=""
   command -v curl >/dev/null 2>&1 || return 1
   [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  headers=$(mktemp "$GSU_CONFIG_DIR/.headers.XXXXXX") || return 1
+  local args=(-sS -K - -m 20 -X "$method" -D "$headers" -H "User-Agent: gsu"
+    -H "Accept: application/json" -w '\n%{http_code}')
   [[ -n "$body" ]] && args+=(--data "$body")
   response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
-    curl "${args[@]}" "https://api.github.com$path" 2>/dev/null) || return 1
+    curl "${args[@]}" "$url" 2>/dev/null) || { rm -f "$headers"; return 1; }
   API_STATUS="${response##*$'\n'}"
   API_BODY="${response%$'\n'*}"
+  API_EXPIRES=$(tr -d '\r' < "$headers" |
+    awk -F': ' 'tolower($1) == "github-authentication-token-expiration" { print $2 }')
+  rm -f "$headers"
+}
+
+# _github_api <token> <method> <path> [json]
+_github_api() {
+  _api_request "$1" "$2" "https://api.github.com$3" "${4:-}"
 }
 
 _json_string() {

@@ -64,6 +64,31 @@ _doctor_token() {
   fi
 }
 
+_doctor_scan() {
+  if ! _scan_on; then
+    warn "The secret scan before push is off (gsu scan on)."
+  elif _hook_present; then
+    ok "Pushes from here are scanned for secrets."
+  elif [[ "$1" -eq 1 ]] && _scan_install_hook; then
+    ok "Fixed: added the secret scan to this repository."
+  elif [[ -n "$(git config --get core.hooksPath 2>/dev/null)" ]]; then
+    warn "Own hooks folder: add 'gsu scan --pre-push \"\$@\"' to its pre-push hook."
+  else
+    info "The secret scan is added on the first push over HTTPS (now: gsu doctor --fix)."
+  fi
+}
+
+_doctor_expiry() {
+  local key="$1" service="$2" label warning
+  label=$(_token_label "$(_user_value "$key" "$(_field_num "$service")")") || return 0
+  _expiry_refresh "$key"
+  if warning=$(_expiry_warning "$key" "$service" "$label"); then
+    _problem "$warning"
+  elif warning=$(_expiry_date "$key" "$service" "$label"); then
+    info "That token expires on $warning."
+  fi
+}
+
 cmd_doctor() {
   local fix=0 url host owner repo email name source commit_keys push_key="" owner_key="" helper
   [[ "${1:-}" == "--fix" ]] && fix=1
@@ -81,8 +106,21 @@ cmd_doctor() {
   fi
   _auto_repo_on || warn "Automatic switching is off for this repository (gsu auto on --repo)."
 
+  name=$(git config user.name 2>/dev/null)
+  email=$(git config user.email 2>/dev/null)
+  source=$(git config --show-origin --get user.email 2>/dev/null | cut -f1)
+  case "$source" in
+    *"$(basename "$GSU_CONFIG_DIR")/auto/machine"*) source="machine-wide user" ;;
+    *.folder.gitconfig) source="folder rule" ;;
+    *"$(basename "$GSU_CONFIG_DIR")/auto/"*) source="owner rule" ;;
+    file:.git/config|*/.git/config) source="set in this repository" ;;
+    *) source="machine-wide setting" ;;
+  esac
+  commit_keys=$(_email_keys "$email" | tr '\n' ' ')
+  _doctor_scan "$fix"
+
   if ! url=$(_repo_remote_url) || ! _parse_remote "$url"; then
-    info "No remote yet. Commits use: $(git config user.name) <$(git config user.email)>"
+    info "No remote yet. Commits use: $name <$email>  [user: ${commit_keys:-none }— $source]"
     echo
     [[ "$DOCTOR_PROBLEMS" -eq 0 ]]
     return
@@ -91,17 +129,6 @@ cmd_doctor() {
   local protocol="$REMOTE_PROTO"
   info "Remote: $host/$owner/$repo ($protocol)"
   owner_key=$(_owner_key "$host" "$owner")
-
-  name=$(git config user.name 2>/dev/null)
-  email=$(git config user.email 2>/dev/null)
-  source=$(git config --show-origin --get user.email 2>/dev/null | cut -f1)
-  case "$source" in
-    *"$(basename "$GSU_CONFIG_DIR")/auto/machine"*) source="machine-wide user" ;;
-    *"$(basename "$GSU_CONFIG_DIR")/auto/"*) source="owner rule" ;;
-    file:.git/config|*/.git/config) source="set in this repository" ;;
-    *) source="machine-wide setting" ;;
-  esac
-  commit_keys=$(_email_keys "$email" | tr '\n' ' ')
   info "Commits as: $name <$email>  [user: ${commit_keys:-none }— $source]"
 
   if [[ "$protocol" != "https" ]]; then
@@ -121,6 +148,7 @@ cmd_doctor() {
       push_key="$PICKED_KEY"
       info "Pushes as: $push_key"
       [[ "$service" == "github" ]] && _doctor_token "$push_key" "$owner" "$repo"
+      _doctor_expiry "$push_key" "$service"
     else
       _problem "gsu has no token for this repository: gsu token ${owner_key:-<key>} $service"
     fi

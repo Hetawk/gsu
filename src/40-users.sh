@@ -231,6 +231,8 @@ cmd_remove() {
   }
 
   _owner_forget_key "$key"
+  _folder_forget_key "$key"
+  _expiry_forget "$key"
   # Clear current if it was the removed user
   local current; current=$(_get_current)
   [[ "$current" == "$key" ]] && echo "" > "$GSU_CURRENT_FILE"

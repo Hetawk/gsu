@@ -23,6 +23,9 @@ _gsu() {
     'credential:Configure Git credential helper'
     'auto:Automatic account switching'
     'owner:Map a repository owner to a user'
+    'folder:Account for a folder'
+    'scan:Secret scan before push'
+    'expiry:When tokens expire'
     'doctor:Check which account this repo uses'
     'repo:Create a GitHub repository'
     'local:Set per-repo git identity'
@@ -62,6 +65,10 @@ _gsu() {
           compadd -- --fix ;;
         repo)
           compadd create ;;
+        folder)
+          compadd list add remove ;;
+        scan)
+          compadd on off ;;
         export)
           _files ;;
         import)

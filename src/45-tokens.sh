@@ -77,6 +77,10 @@ cmd_token() {
   _install_credential_helper "$host"
   info "Git credential helper configured for $host."
   [[ "$service" == "github" ]] && _learn_login "$key" --refresh
+  _expiry_forget "$key" "$service" "$label"
+  _expiry_check "$key" "$service" "$label" "$token"
+  local warning
+  warning=$(_expiry_warning "$key" "$service" "$label") && warn "$warning"
   _auto_sync
   echo
   ok "Token set for ${BOLD}$service${NC} (user: $key, label: $label)"
@@ -124,6 +128,7 @@ cmd_token_remove() {
     die "Could not remove the token from the OS keyring; profile metadata was left unchanged."
   _set_field "$key" "$fnum" "$updated_field" ||
     die "Token was removed from the OS keyring but profile metadata could not be updated."
+  _expiry_forget "$key" "$service" "$label"
   [[ "$service" == "github" && -z "$updated_field" ]] && _owner_forget_login "$key"
   _auto_sync
   ok "Removed token '$label' from $service ($key)"

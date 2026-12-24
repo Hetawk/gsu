@@ -25,6 +25,8 @@ cmd_repo() {
   [[ -z "$owner" || "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || die "Invalid owner: $owner"
 
   [[ -n "$key" ]] || key=$(_owner_key github.com "$owner")
+  # in a plain folder, its folder rule
+  [[ -n "$key" ]] || git rev-parse --git-dir >/dev/null 2>&1 || key=$(_folder_key)
   # otherwise whoever commits here (local identity, owner rule or machine user)
   [[ -n "$key" ]] || key=$(_email_keys "$(git config user.email 2>/dev/null)" | head -n1)
   [[ -n "$key" ]] || key=$(_get_current)

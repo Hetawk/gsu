@@ -38,9 +38,16 @@ cmd_help() {
   echo "  gsu auto sync [--lookup]          Rebuild the rules (--lookup asks GitHub logins)"
   echo "  gsu owner add <owner> <key>       Use <key> for an organisation or other owner"
   echo "  gsu owner remove <owner>          Forget that"
+  echo "  gsu folder add <folder> <key>     User for repos there with no known owner"
+  echo "  gsu folder [list|remove <folder>] Show or delete folder rules"
   echo "  gsu doctor [--fix]                Check which account this repo commits/pushes as"
   echo "  gsu repo create <[owner/]name>    Create a private GitHub repository"
   echo "      [--public] [--user <key>] [--add-remote]"
+  echo
+  echo -e "${BOLD}SAFETY${NC}"
+  echo "  gsu scan                          Look for secrets in unpushed commits"
+  echo "  gsu scan off | on [--repo]        Turn the pre-push scan off/on (on by default)"
+  echo "  gsu expiry                        When your tokens expire"
   echo
   echo -e "${BOLD}IMPORT / EXPORT${NC}"
   echo "  gsu export  [file]                Export users (tokens masked)"
