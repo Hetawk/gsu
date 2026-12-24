@@ -40,7 +40,7 @@ chmod +x "$TMP_DIR/bin/curl"
 GSU="$SCRIPT_DIR/gsu"
 gsu_() { bash "$GSU" "$@"; }
 new_repo() { git init -q "$TMP_DIR/$1"; git -C "$TMP_DIR/$1" remote add origin "$2"; }
-email_in() { git -C "$TMP_DIR/$1" config user.email; }
+email_in() { (cd "$TMP_DIR/$1" && git config user.email); }
 # The password Git would use in repository $1 for URL $2.
 token_in() {
   (cd "$TMP_DIR/$1" && printf 'url=%s\n\n' "$2" | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null |
@@ -181,11 +181,16 @@ mkdir -p "$TMP_DIR/projects/inner [x]"
 expect "no default folder rules" "$(gsu_ folder list | grep -c ' → acme')" 0
 gsu_ folder add "$TMP_DIR/projects" work >/dev/null
 gsu_ folder add "$TMP_DIR/projects/inner [x]" acme >/dev/null
-new_project() { git init -q "$TMP_DIR/$1"; }
+# Entered with cd: Git for Windows may not translate a /tmp path holding "[".
+new_project() { mkdir -p "$TMP_DIR/$1" && (cd "$TMP_DIR/$1" && git init -q); }
 new_project projects/fresh
 new_project "projects/inner [x]/deep"
 new_project elsewhere
 expect "folder identity" "$(email_in projects/fresh)" alice@example.com
+if [[ "$(email_in "projects/inner [x]/deep")" != bot@acme.example ]]; then
+  (cd "$TMP_DIR/projects/inner [x]/deep" && git rev-parse --absolute-git-dir) >&2
+  grep -i gitdir "$GSU_CONFIG_DIR/auto.gitconfig" >&2 || true
+fi
 expect "deepest folder" "$(email_in "projects/inner [x]/deep")" bot@acme.example
 expect "outside the folder" "$(email_in elsewhere)" bob@example.com
 new_repo projects/theirs https://github.com/stranger/lib.git
