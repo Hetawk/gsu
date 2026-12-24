@@ -19,7 +19,7 @@ repository itself. It is one Bash file on top of plain Git.
 
 ## What it does
 
-| | |
+| Feature | What you get |
 |---|---|
 | **Switches by itself** | Name, email and token follow the repository's owner, including in fresh clones. Your machine-wide user is never changed. |
 | **Keeps tokens safe** | macOS Keychain, Windows Credential Locker or Linux Secret Service/KWallet. Never a plain-text file. |
