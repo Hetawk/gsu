@@ -2,6 +2,8 @@
 
 # gsu — Git Switch User
 
+![Preview of gsu](docs/preview.webp)
+
 **The right Git account for every repository, without thinking about it.**
 
 [![CI](https://github.com/Hetawk/gsu/actions/workflows/ci.yml/badge.svg)](https://github.com/Hetawk/gsu/actions/workflows/ci.yml)
