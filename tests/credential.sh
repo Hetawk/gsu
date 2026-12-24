@@ -1,99 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+# shellcheck source=tests/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-export GIT_CONFIG_GLOBAL="$TMP_DIR/gitconfig"
-export GIT_CONFIG_NOSYSTEM=1
-export GSU_CONFIG_DIR="$TMP_DIR/config"
-export FAKE_KEYRING_STORE="$TMP_DIR/keyring.json"
-export PYTHONPATH="$TMP_DIR/fake-python${PYTHONPATH:+:$PYTHONPATH}"
-export GSU_SOURCE="$SCRIPT_DIR"
-PYTHON_BIN="$(command -v python3 || command -v python)"
-export GSU_PYTHON="$PYTHON_BIN"
-mkdir -p "$GSU_CONFIG_DIR" "$TMP_DIR/bin" "$TMP_DIR/fake-python"
-
-cat > "$TMP_DIR/fake-python/keyring.py" <<'PY'
-import json
-import os
-import platform
-
-if platform.system() == "Darwin":
-    backend_module = "keyring.backends.macOS"
-elif platform.system() == "Windows":
-    backend_module = "keyring.backends.Windows"
-else:
-    backend_module = "keyring.backends.SecretService"
-backend_module = os.environ.get("FAKE_KEYRING_BACKEND", backend_module)
-
-
-class Backend:
-    pass
-
-
-Backend.__module__ = backend_module
-
-
-class errors:
-    class KeyringError(Exception):
-        pass
-
-
-def get_keyring():
-    return Backend()
-
-
-def _read():
-    try:
-        with open(os.environ["FAKE_KEYRING_STORE"], encoding="utf-8") as store:
-            return json.load(store)
-    except FileNotFoundError:
-        return {}
-
-
-def _write(data):
-    path = os.environ["FAKE_KEYRING_STORE"]
-    temp = path + ".tmp"
-    with open(temp, "w", encoding="utf-8") as store:
-        json.dump(data, store)
-    os.replace(temp, path)
-
-
-def get_password(service, account):
-    return _read().get(json.dumps([service, account]))
-
-
-def set_password(service, account, password):
-    data = _read()
-    data[json.dumps([service, account])] = password
-    _write(data)
-
-
-def delete_password(service, account):
-    data = _read()
-    data.pop(json.dumps([service, account]), None)
-    _write(data)
-PY
-
-cat > "$TMP_DIR/bin/gh" <<'GH'
-#!/usr/bin/env bash
-echo "No GitHub CLI account is authenticated." >&2
-exit 1
-GH
-cat > "$TMP_DIR/bin/gsu" <<'GSU'
-#!/usr/bin/env bash
-exec bash "$GSU_SOURCE/gsu" "$@"
-GSU
 cat > "$TMP_DIR/fallback-helper" <<'HELPER'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "get" ]]; then
   printf 'username=fallback-user\npassword=fallback-token\n\n'
 fi
 HELPER
-chmod +x "$TMP_DIR/bin/gh" "$TMP_DIR/bin/gsu" "$TMP_DIR/fallback-helper"
-export PATH="$TMP_DIR/bin:$PATH"
+chmod +x "$TMP_DIR/fallback-helper"
 
 if ! HOME="$TMP_DIR" GSU_CONFIG_DIR="$TMP_DIR/version-config" GSU_SOURCE="$SCRIPT_DIR/gsu" \
   bash -c '

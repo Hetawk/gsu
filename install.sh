@@ -240,7 +240,16 @@ main() {
     info "Run 'gsu' to auto-migrate your existing users on first use."
   fi
 
-  # 8. Done
+  # 8. Automatic account switching for users already configured here
+  if [[ -f "$GSU_CONFIG_DIR/users.conf" ]]; then
+    echo
+    info "Setting up automatic account switching..."
+    export GSU_INSTALL_DIR GSU_CONFIG_DIR
+    "${GSU_INSTALL_DIR}/gsu" auto sync --lookup ||
+      warn "Run 'gsu auto sync' to finish setting it up."
+  fi
+
+  # 9. Done
   echo
   echo -e "  ${GREEN}${BOLD}━━━ gsu installed successfully! ━━━${NC}"
   echo
@@ -249,6 +258,7 @@ main() {
   echo "    List users:         gsu list"
   echo "    Switch user:        gsu <key>"
   echo "    Add a user:         gsu add"
+  echo "    Check a repo:       gsu doctor"
   echo "    Full help:          gsu help"
   echo
   if [[ "${GSU_NO_SHELL_HOOK:-0}" != "1" ]]; then

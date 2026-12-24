@@ -6,7 +6,7 @@ function __gsu_users
 end
 
 function __gsu_no_subcommand
-    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential local local-clear export import update version completions help
+    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help
     not __fish_seen_subcommand_from $cmds
 end
 
@@ -32,6 +32,10 @@ complete -c gsu -n "__gsu_no_subcommand" -a "token-remove" -d "Remove a token"
 complete -c gsu -n "__gsu_no_subcommand" -a "migrate-tokens" -d "Secure existing tokens"
 complete -c gsu -n "__fish_seen_subcommand_from migrate-tokens" -a "--legacy"
 complete -c gsu -n "__gsu_no_subcommand" -a "credential"   -d "Configure Git credentials"
+complete -c gsu -n "__gsu_no_subcommand" -a "auto"         -d "Automatic account switching"
+complete -c gsu -n "__gsu_no_subcommand" -a "owner"        -d "Map an owner to a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "doctor"       -d "Check this repo's account"
+complete -c gsu -n "__gsu_no_subcommand" -a "repo"         -d "Create a GitHub repository"
 complete -c gsu -n "__gsu_no_subcommand" -a "local"        -d "Per-repo identity"
 complete -c gsu -n "__gsu_no_subcommand" -a "local-clear"  -d "Clear per-repo identity"
 complete -c gsu -n "__gsu_no_subcommand" -a "export"       -d "Export users (masked)"
@@ -61,3 +65,7 @@ complete -c gsu -n "__fish_seen_subcommand_from credential; and test (count (com
 # Shell argument for completions
 complete -c gsu -n "__fish_seen_subcommand_from completions; and test (count (commandline -opc)) -eq 2" \
     -a "bash zsh fish"
+complete -c gsu -n "__fish_seen_subcommand_from auto" -a "status on off sync"
+complete -c gsu -n "__fish_seen_subcommand_from owner" -a "list add remove"
+complete -c gsu -n "__fish_seen_subcommand_from doctor" -a "--fix"
+complete -c gsu -n "__fish_seen_subcommand_from repo" -a "create"

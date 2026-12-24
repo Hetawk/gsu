@@ -41,6 +41,26 @@ echo -e "${BOLD}  Uninstalling gsu — Git Switch User${NC}"
 echo "  ──────────────────────────────────────"
 echo
 
+# 0. Undo what gsu added to the global Git config
+if command -v git >/dev/null 2>&1; then
+  git config --global --unset-all include.path \
+    "$(basename "$GSU_CONFIG_DIR" | sed 's/\./\\./g')/auto\\.gitconfig\$" >/dev/null 2>&1 &&
+    ok "Removed automatic account switching from the global Git config"
+  for host in github.com gitlab.com bitbucket.org dev.azure.com; do
+    key="credential.https://${host}.helper"
+    pattern='gsu"? credential$|git-credential-gsu-local'
+    git config --global --get-all "$key" 2>/dev/null | grep -Eq "$pattern" || continue
+    # Nothing but the reset would be left: remove it too, or Git has no helper.
+    if git config --global --get-all "$key" | grep -v '^$' | grep -Evq "$pattern"; then
+      git config --global --unset-all "$key" "$pattern"
+    else
+      git config --global --unset-all "$key"
+    fi
+    ok "Removed the gsu credential helper for $host"
+  done
+fi
+rm -f "$GSU_INSTALL_DIR/git-credential-gsu-local"
+
 # 1. Remove binary
 GSU_BIN="$GSU_INSTALL_DIR/gsu"
 if [[ -f "$GSU_BIN" ]]; then

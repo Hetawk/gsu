@@ -28,9 +28,14 @@ jobs:
           bash -n install.sh
           bash -n uninstall.sh
           bash -n tests/credential.sh
+          bash -n tests/auto.sh
+          bash scripts/build.sh --check
 
       - name: Credential helper tests
         run: bash tests/credential.sh
+
+      - name: Automatic switching tests
+        run: bash tests/auto.sh
 
       - name: Install gsu (local temp dir)
         run: |
@@ -62,4 +67,4 @@ jobs:
           sudo apt-get install -y shellcheck
 
       - name: Lint scripts
-        run: shellcheck -s bash gsu install.sh uninstall.sh tests/credential.sh
+        run: shellcheck -s bash gsu install.sh uninstall.sh tests/*.sh scripts/build.sh

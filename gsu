@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
+# Single quotes around awk programs and literal ~ / $HOME are deliberate.
+# shellcheck disable=SC2015,SC2016,SC2088
 # ==============================================================================
-#  gsu — Git Switch User  v1.3.6
+#  gsu — Git Switch User  v1.4.0
 #  Manage and switch between multiple Git identities
 #  https://github.com/Hetawk/gsu
+#
+#  Generated from src/ by scripts/build.sh — edit the sources, not this file.
 #
 #  Usage:  gsu [command] [args...]
 #  Run:    gsu help
 # ==============================================================================
 
-GSU_VERSION="1.3.6"
+GSU_VERSION="1.4.0"
 GSU_REPO="Hetawk/gsu"
 GSU_CONFIG_DIR="${GSU_CONFIG_DIR:-$HOME/.config/gsu}"
 GSU_USERS_FILE="$GSU_CONFIG_DIR/users.conf"
@@ -156,7 +160,6 @@ _set_current() {
   echo "$1" > "$GSU_CURRENT_FILE"
   chmod 600 "$GSU_CURRENT_FILE"
 }
-
 _keyring_python() {
   local candidate python_bin
   if [[ -n "${GSU_PYTHON:-}" ]]; then
@@ -427,40 +430,63 @@ _service_host() {
   esac
 }
 
+# The command Git runs. An absolute path keeps it working where gsu is not on
+# PATH (GUI apps, cron, non-interactive ssh).
+_helper_command() {
+  local bin="$GSU_INSTALL_DIR/gsu"
+  if [[ ! -x "$bin" ]]; then
+    printf '!gsu credential'
+  elif [[ "$bin" == "$HOME/"* ]]; then
+    printf '!"$HOME/%s" credential' "${bin#"$HOME/"}"
+  else
+    printf '!"%s" credential' "$bin"
+  fi
+}
+
+_is_gsu_helper() {
+  case "$1" in
+    '!gsu credential'|*'/gsu" credential'|*'/gsu credential'|*git-credential-gsu-local) return 0 ;;
+  esac
+  return 1
+}
+
+# Machine-level configuration, never the current repository's.
+_machine_git_config() {
+  (unset GIT_DIR GIT_WORK_TREE; cd / && git config "$@" 2>/dev/null)
+}
+
 _install_credential_helper() {
   local host="$1"
   local config_key="credential.https://${host}.helper"
-  local helpers=() effective_helpers=() helper
-  local has_host_helpers=0
+  local helpers=() wanted=() helper has_host_helpers=0
 
   while IFS= read -r helper; do
     helpers+=("$helper")
     has_host_helpers=1
-  done < <(git config --get-all "$config_key" 2>/dev/null || true)
+  done < <(_machine_git_config --get-all "$config_key")
 
   if [[ "$has_host_helpers" -eq 0 ]]; then
     while IFS= read -r helper; do
       helpers+=("$helper")
-    done < <(git config --get-all credential.helper 2>/dev/null || true)
+    done < <(_machine_git_config --get-all credential.helper)
   fi
 
   for helper in "${helpers[@]}"; do
     if [[ -z "$helper" ]]; then
-      effective_helpers=()
-    elif [[ "$helper" != "!gsu credential" ]]; then
-      effective_helpers+=("$helper")
+      wanted=()
+    elif ! _is_gsu_helper "$helper"; then
+      wanted+=("$helper")
     fi
   done
+  wanted=("" "$(_helper_command)" "${wanted[@]}")
+
+  [[ "$(git config --global --get-all "$config_key" 2>/dev/null)" == "$(printf '%s\n' "${wanted[@]}")" ]] &&
+    return 0
 
   git config --global --unset-all "$config_key" >/dev/null 2>&1 || true
-  git config --global --add "$config_key" "" ||
-    die "Could not configure the Git credential helper for $host."
-  git config --global --add "$config_key" "!gsu credential" ||
-    die "Could not configure the Git credential helper for $host."
-
-  for helper in "${effective_helpers[@]}"; do
+  for helper in "${wanted[@]}"; do
     git config --global --add "$config_key" "$helper" ||
-      die "Could not preserve an existing Git credential helper for $host."
+      die "Could not configure the Git credential helper for $host."
   done
 }
 
@@ -505,26 +531,41 @@ _credential_token() {
   printf '%s' "$value"
 }
 
+# Say so (on stderr) before using another account than the repository owner's.
+_warn_other_account() {
+  local service="$1" host="$2" path="${3#/}" used="$4" owner="" url owner_key
+  if [[ -n "$path" ]]; then
+    owner="${path%%/*}"
+  elif url=$(_repo_remote_url "$host"); then
+    _parse_remote "$url" && owner="$REMOTE_OWNER"
+  fi
+  owner_key=$(_owner_key "$host" "$owner") || return 0
+  [[ "$owner_key" != "$used" ]] && _key_has_token "$owner_key" "$service" &&
+    echo "gsu: warning: using account '$used' for a repository of '$owner' (your account '$owner_key')." >&2
+  return 0
+}
+
 cmd_credential() {
   local operation="${1:-}" service=""
 
   case "$operation" in
     get)
-      local protocol="" host="" username="" name="" value=""
+      local protocol="" host="" username="" path="" name="" value="" force_repo=0
+      [[ "${2:-}" == "--repo-user" ]] && force_repo=1
       while IFS='=' read -r name value; do
         value="${value%$'\r'}"
         case "$name" in
           protocol) protocol="$value" ;;
           host)     host="$value" ;;
           username) username="$value" ;;
+          path)     path="$value" ;;
         esac
       done
 
       [[ "$protocol" == "https" ]] || return 0
-      host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+      host=$(_lower "$host")
       host="${host%:443}"
 
-      local service=""
       case "$host" in
         github.com)    service="github" ;;
         gitlab.com)    service="gitlab" ;;
@@ -533,18 +574,13 @@ cmd_credential() {
         *)             return 0 ;;
       esac
 
-      local current line token field_num status
-      current=$(_get_current)
-      [[ -n "$current" ]] || return 0
-      line=$(_find_user "$current")
-      [[ -n "$line" ]] || return 0
-      field_num=$(_field_num "$service")
-      token=$(_credential_token "$current" "$service" "$(_get_field "$line" "$field_num")") || {
+      local status=0
+      _pick_account "$service" "$host" "$path" "$username" "$force_repo" || {
         status=$?
         [[ "$status" -eq 1 ]] && return 0
         return "$status"
       }
-      [[ -n "$token" ]] || return 0
+      _warn_other_account "$service" "$host" "$path" "$PICKED_KEY"
 
       if [[ -z "$username" ]]; then
         case "$service" in
@@ -554,7 +590,7 @@ cmd_credential() {
           azure)     username="gsu" ;;
         esac
       fi
-      printf 'username=%s\npassword=%s\n\n' "$username" "$token"
+      printf 'username=%s\npassword=%s\n\n' "$username" "$PICKED_TOKEN"
       ;;
     store|erase)
       return 0
@@ -578,6 +614,208 @@ cmd_credential() {
   esac
 }
 
+
+# ── Repository context: which account does a remote belong to? ────────────────
+GSU_OWNERS_FILE="$GSU_CONFIG_DIR/owners"
+
+_lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
+# Sets REMOTE_PROTO, REMOTE_HOST, REMOTE_OWNER and REMOTE_REPO from a remote URL.
+_parse_remote() {
+  local url="$1" rest authority
+  REMOTE_PROTO="" REMOTE_HOST="" REMOTE_OWNER="" REMOTE_REPO=""
+  case "$url" in
+    https://*|http://*|ssh://*)
+      REMOTE_PROTO="${url%%://*}"
+      rest="${url#*://}"
+      [[ "$rest" == */* ]] || return 1
+      authority="${rest%%/*}"
+      rest="${rest#*/}"
+      authority="${authority##*@}"
+      REMOTE_HOST="${authority%%:*}"
+      ;;
+    *://*) return 1 ;;
+    *@*:*|*.*:*)
+      REMOTE_PROTO="ssh"
+      authority="${url%%:*}"
+      rest="${url#*:}"
+      [[ "$authority" == */* ]] && return 1
+      REMOTE_HOST="${authority##*@}"
+      ;;
+    *) return 1 ;;
+  esac
+  REMOTE_HOST=$(_lower "$REMOTE_HOST")
+  rest="${rest#/}"
+  rest="${rest%/}"
+  [[ "$rest" == */* ]] || return 1
+  REMOTE_OWNER="${rest%%/*}"
+  REMOTE_REPO="${rest#*/}"
+  REMOTE_REPO="${REMOTE_REPO%.git}"
+  [[ -n "$REMOTE_OWNER" ]]
+}
+
+# The URL this repository pushes to (pushDefault, then origin, then any remote).
+_repo_remote_url() {
+  local host="${1:-}" name url preferred
+  preferred=$(git config --get remote.pushDefault 2>/dev/null)
+  # shellcheck disable=SC2046,SC2086
+  for name in $preferred origin $(git remote 2>/dev/null); do
+    url=$(git remote get-url --push "$name" 2>/dev/null) || continue
+    _parse_remote "$url" || continue
+    [[ -z "$host" || "$REMOTE_HOST" == "$host" ]] || continue
+    printf '%s' "$url"
+    return 0
+  done
+  return 1
+}
+
+# Does the current repository have a remote for <host> <owner/repo>?
+_repo_has_remote() {
+  local host="$1" wanted name url
+  wanted=$(_lower "${2%.git}")
+  for name in $(git remote 2>/dev/null); do
+    for url in "$(git remote get-url "$name" 2>/dev/null)" \
+      "$(git remote get-url --push "$name" 2>/dev/null)"; do
+      _parse_remote "$url" || continue
+      [[ "$REMOTE_HOST" == "$host" &&
+        "$(_lower "$REMOTE_OWNER/$REMOTE_REPO")" == "$wanted" ]] && return 0
+    done
+  done
+  return 1
+}
+
+_user_value() { _get_field "$(_find_user "$1")" "$2"; }
+
+_key_has_token() {
+  local line; line=$(_find_user "$1")
+  [[ -n "$line" ]] || return 1
+  [[ -n "$(_field_token_labels "$(_get_field "$line" "$(_field_num "$2")")")" ]]
+}
+
+_owner_entries() {
+  [[ -f "$GSU_OWNERS_FILE" ]] || return 0
+  grep -v '^#' "$GSU_OWNERS_FILE" | grep '|'
+}
+
+# Prints "host|owner|key|source" for every known owner, strongest claim first:
+# an explicit `gsu owner add`, then a user key with the owner's name, then the
+# login a saved token belongs to.
+_owner_claims() {
+  local key service
+  _owner_entries | awk -F'|' '$4 == "map"'
+  while IFS= read -r key; do
+    [[ "$key" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
+    printf 'github.com|%s|%s|name\n' "$key" "$key"
+    for service in gitlab bitbucket; do
+      _key_has_token "$key" "$service" &&
+        printf '%s|%s|%s|name\n' "$(_service_host "$service")" "$key" "$key"
+    done
+  done < <(_all_keys)
+  _owner_entries | awk -F'|' '$4 == "login"'
+}
+
+# One "host|owner|key|source" line per owner, only for users that still exist.
+_owner_rules() {
+  local keys
+  keys=$(_all_keys)
+  _owner_claims | GSU_KEYS="$keys" awk -F'|' '
+    BEGIN { n = split(ENVIRON["GSU_KEYS"], k, "\n"); for (i = 1; i <= n; i++) known[k[i]] = 1 }
+    ($3 in known) && !seen[$1 "|" tolower($2)]++
+  '
+}
+
+# _owner_key <host> <owner>
+_owner_key() {
+  [[ -n "${2:-}" ]] || return 1
+  _owner_rules | awk -F'|' -v h="$1" -v o="$(_lower "$2")" \
+    '$1 == h && tolower($2) == o { print $3; found = 1; exit } END { exit !found }'
+}
+
+# The user a URL username names: a user key or a known login.
+_username_key() {
+  local host="$1" name
+  name=$(_lower "$2")
+  [[ -n "$name" ]] || return 1
+  {
+    _all_keys | awk -v n="$name" 'tolower($0) == n'
+    _owner_entries | awk -F'|' -v h="$host" -v n="$name" \
+      '$1 == h && $4 == "login" && tolower($2) == n { print $3 }'
+  } | head -n1
+}
+
+# Users whose email is the one given.
+_email_keys() {
+  _data_lines | awk -F'|' -v e="$(_lower "$1")" 'tolower($3) == e { print $1 }'
+}
+
+# The user matching an identity set in this repository itself (not inherited).
+_repo_identity_key() {
+  local host="$1" owner="$2" email matches preferred
+  email=$(git config --local --includes --get user.email 2>/dev/null) || return 1
+  matches=$(_email_keys "$email")
+  [[ -n "$matches" ]] || return 1
+  for preferred in "$(git config --local --get gsu.user 2>/dev/null)" \
+    "$(_owner_key "$host" "$owner")"; do
+    if [[ -n "$preferred" ]] && printf '%s\n' "$matches" | grep -qxF "$preferred"; then
+      printf '%s\n' "$preferred"
+      return 0
+    fi
+  done
+  printf '%s\n' "$matches" | head -n1
+}
+
+_auto_machine_on() { [[ ! -f "$GSU_CONFIG_DIR/auto.off" ]]; }
+
+_auto_repo_on() {
+  [[ "$(git config --type=bool --get gsu.auto 2>/dev/null)" != "false" ]]
+}
+
+# _account_candidates <host> <path> <username> <force-repo-identity 0|1>
+# Prints user keys in the order their tokens should be tried.
+_account_candidates() {
+  local host="$1" path="${2#/}" username="$3" force_repo="$4"
+  local owner="" url auto=0
+  _auto_machine_on && _auto_repo_on && auto=1
+  [[ -n "$path" ]] && owner="${path%%/*}"
+  if [[ -z "$owner" ]] && url=$(_repo_remote_url "$host"); then
+    _parse_remote "$url" && owner="$REMOTE_OWNER"
+  fi
+
+  _username_key "$host" "$username"
+  if [[ "$auto" -eq 1 || "$force_repo" -eq 1 ]]; then
+    # An identity belongs to this repository only; ignore it when the request
+    # is for another one (for example a clone run from inside this folder).
+    if [[ -z "$path" ]] || _repo_has_remote "$host" "$path"; then
+      _repo_identity_key "$host" "$owner"
+    fi
+  fi
+  [[ "$auto" -eq 1 ]] && _owner_key "$host" "$owner"
+  printf '%s\n' "$(_get_current)"
+}
+
+# First candidate that has a saved token for <service>. Sets PICKED_KEY and
+# PICKED_TOKEN; returns 2 when the keyring itself fails.
+_pick_account() {
+  local service="$1" key line status tried=" "
+  shift
+  PICKED_KEY="" PICKED_TOKEN=""
+  while IFS= read -r key; do
+    [[ -n "$key" && "$tried" != *" $key "* ]] || continue
+    tried="$tried$key "
+    line=$(_find_user "$key")
+    [[ -n "$line" ]] || continue
+    PICKED_TOKEN=$(_credential_token "$key" "$service" \
+      "$(_get_field "$line" "$(_field_num "$service")")") || {
+      status=$?
+      [[ "$status" -eq 1 ]] && continue
+      return "$status"
+    }
+    [[ -n "$PICKED_TOKEN" ]] || continue
+    PICKED_KEY="$key"
+    return 0
+  done < <(_account_candidates "$@")
+  return 1
+}
 # Display labels and storage status without token values.
 _mask_tokens_field() {
   local field="$1"
@@ -655,6 +893,10 @@ cmd_show() {
     echo "  ─────────────────────────────"
     echo "  Name:   ${BOLD}$name${NC}"
     echo "  Email:  $email"
+    local here; here=$(git config user.email 2>/dev/null)
+    if git rev-parse --git-dir >/dev/null 2>&1 && [[ -n "$here" && "$here" != "$email" ]]; then
+      echo "  Here:   $(git config user.name) <$here>  (this repository)"
+    fi
     if [[ -n "$gsu_key" ]]; then
       echo "  Key:    ${CYAN}$gsu_key${NC}"
     else
@@ -764,6 +1006,7 @@ cmd_use() {
   git config --global user.email "$email"
   _set_current "$key"
   _configure_user_credential_helpers "$line"
+  _auto_sync
 
   echo
   ok "Switched to user: ${BOLD}$key${NC}"
@@ -771,6 +1014,8 @@ cmd_use() {
   echo "  Email: $email"
 
   # Clear cached credentials so the new identity takes effect
+  _auto_machine_on &&
+    info "Repositories owned by another of your accounts still use that one (gsu auto status)."
   info "Clearing cached credentials..."
   _clear_cred github.com
   _clear_cred gitlab.com
@@ -815,6 +1060,7 @@ cmd_add() {
   [[ -z "$email" ]] && die "Email cannot be empty."
 
   echo "${key}|${uname}|${email}||||" >> "$GSU_USERS_FILE"
+  _auto_sync
   echo
   ok "Added user: ${BOLD}$key${NC} — $uname <$email>"
   echo
@@ -865,11 +1111,13 @@ cmd_remove() {
     die "Tokens were removed from the keyring but the user profile could not be removed."
   }
 
+  _owner_forget_key "$key"
   # Clear current if it was the removed user
   local current; current=$(_get_current)
   [[ "$current" == "$key" ]] && echo "" > "$GSU_CURRENT_FILE"
 
   echo
+  _auto_sync
   ok "Removed user: $key"
   echo
 }
@@ -917,6 +1165,7 @@ cmd_edit() {
     git config --global user.email "$email"
     info "Also updated global git config (was active user)."
   fi
+  _auto_sync
   echo
 }
 
@@ -998,6 +1247,8 @@ cmd_token() {
   local host; host=$(_service_host "$service")
   _install_credential_helper "$host"
   info "Git credential helper configured for $host."
+  [[ "$service" == "github" ]] && _learn_login "$key" --refresh
+  _auto_sync
   echo
   ok "Token set for ${BOLD}$service${NC} (user: $key, label: $label)"
   echo
@@ -1044,6 +1295,8 @@ cmd_token_remove() {
     die "Could not remove the token from the OS keyring; profile metadata was left unchanged."
   _set_field "$key" "$fnum" "$updated_field" ||
     die "Token was removed from the OS keyring but profile metadata could not be updated."
+  [[ "$service" == "github" && -z "$updated_field" ]] && _owner_forget_login "$key"
+  _auto_sync
   ok "Removed token '$label' from $service ($key)"
 }
 
@@ -1204,6 +1457,7 @@ cmd_import() {
 
   echo
   ok "Import complete: ${BOLD}$imported${NC} imported, $skipped skipped."
+  _auto_sync
   info "If importing a masked export, re-enter tokens with 'gsu token'."
   echo
 }
@@ -1356,6 +1610,7 @@ cmd_update() {
   mv "$tmpbin" "$self" || { rm -f "$tmpbin"; die "Could not replace the installed gsu binary."; }
 
   ok "Updated to v$new_version"
+  "$self" auto sync --lookup || warn "Run 'gsu auto sync' to finish setting up."
   echo
 }
 
@@ -1395,12 +1650,19 @@ cmd_local() {
 
   git config --local user.name  "$uname"
   git config --local user.email "$email"
+  git config --local gsu.user "$key"
+  _repo_unpin_machine
 
   echo
   ok "Local identity set to ${BOLD}$key${NC} for this repo"
   echo "  Name:  $uname"
   echo "  Email: $email"
-  info "Overrides global config in this repo only."
+  info "Commits and pushes in this repo use this account."
+  local url owner_key
+  if url=$(_repo_remote_url) && _parse_remote "$url"; then
+    owner_key=$(_owner_key "$REMOTE_HOST" "$REMOTE_OWNER") && [[ "$owner_key" != "$key" ]] &&
+      warn "'$REMOTE_OWNER' is your account '$owner_key'; this repo will use '$key' instead."
+  fi
   echo
 }
 
@@ -1408,11 +1670,11 @@ cmd_local_clear() {
   git rev-parse --git-dir &>/dev/null || die "Not in a git repository."
   git config --local --unset user.name  2>/dev/null || true
   git config --local --unset user.email 2>/dev/null || true
+  git config --local --unset gsu.user   2>/dev/null || true
+  _auto_repo_on || _repo_pin_machine
   ok "Local git identity override removed."
   echo
 }
-
-# ── Shell completions ─────────────────────────────────────────────────────────
 
 cmd_completions() {
   local shell="${1:-zsh}"
@@ -1424,44 +1686,605 @@ cmd_completions() {
   esac
 }
 
+# ── Automatic account switching ───────────────────────────────────────────────
+# Git itself does the switching: ~/.gitconfig includes one generated file whose
+# `includeIf hasconfig:remote.*.url` rules (Git 2.36+) give each repository the
+# name and email of its owner's account, and the credential helper picks the
+# matching token. The machine-wide user is never changed.
+GSU_AUTO_CONFIG="$GSU_CONFIG_DIR/auto.gitconfig"
+GSU_AUTO_DIR="$GSU_CONFIG_DIR/auto"
+GSU_AUTO_MACHINE="$GSU_AUTO_DIR/machine.gitconfig"
+
+# A path as written inside a Git config file (works for Git for Windows too).
+_git_path() {
+  if [[ "$1" == "$HOME/"* ]]; then
+    printf '~/%s' "${1#"$HOME/"}"
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# Git matches remote URLs case-sensitively; owners are not case-sensitive.
+_case_glob() {
+  awk -v s="$1" 'BEGIN {
+    for (i = 1; i <= length(s); i++) {
+      c = substr(s, i, 1)
+      if (c ~ /[A-Za-z]/) printf "[%s%s]", tolower(c), toupper(c); else printf "%s", c
+    }
+  }'
+}
+
+_git_supports_auto() {
+  local version major minor
+  version=$(git version 2>/dev/null | awk '{ print $3 }')
+  major="${version%%.*}"
+  minor="${version#*.}"
+  minor="${minor%%.*}"
+  [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]] || return 1
+  (( major > 2 || (major == 2 && minor >= 36) ))
+}
+
+_global_config_file() {
+  local xdg="${XDG_CONFIG_HOME:-$HOME/.config}/git/config"
+  if [[ -n "${GIT_CONFIG_GLOBAL:-}" ]]; then
+    printf '%s' "$GIT_CONFIG_GLOBAL"
+  elif [[ ! -f "$HOME/.gitconfig" && -f "$xdg" ]]; then
+    printf '%s' "$xdg"
+  else
+    printf '%s' "$HOME/.gitconfig"
+  fi
+}
+
+# Is the include present and after [user], so that it wins over the default?
+_include_in_place() {
+  local file; file=$(_global_config_file)
+  [[ -f "$file" ]] || return 1
+  GSU_INCLUDE=$(_git_path "$GSU_AUTO_CONFIG") awk '
+    tolower($0) ~ /^[ \t]*\[user\]/ { user = NR }
+    index($0, ENVIRON["GSU_INCLUDE"]) { include = NR }
+    END { exit !(include && include > user) }
+  ' "$file"
+}
+
+_include_install() {
+  local file; file=$(_global_config_file)
+  _include_in_place && return 0
+  git config --global --unset-all include.path \
+    "$(basename "$GSU_CONFIG_DIR" | sed 's/\./\\./g')/auto\\.gitconfig\$" >/dev/null 2>&1 || true
+  printf '[include]\n\tpath = "%s"\n' "$(_git_path "$GSU_AUTO_CONFIG")" >> "$file" ||
+    die "Could not update $file."
+}
+
+_auto_write_machine() {
+  local name email
+  mkdir -p "$GSU_AUTO_DIR" || return 1
+  : > "$GSU_AUTO_MACHINE"
+  name=$(git config --global user.name 2>/dev/null)
+  email=$(git config --global user.email 2>/dev/null)
+  [[ -n "$name" ]] && git config --file "$GSU_AUTO_MACHINE" user.name "$name"
+  [[ -n "$email" ]] && git config --file "$GSU_AUTO_MACHINE" user.email "$email"
+  return 0
+}
+
+_auto_write_rules() {
+  local work main host owner key source service file name glob url lower
+  work=$(mktemp -d "$GSU_CONFIG_DIR/.auto.XXXXXX") || return 1
+  main="$work/auto.gitconfig"
+  mkdir -p "$work/auto"
+  printf '# Generated by gsu (gsu auto sync). Changes here are overwritten.\n' > "$main"
+
+  if _auto_machine_on; then
+    while IFS='|' read -r host owner key source; do
+      service=$(_host_service "$host") || continue
+      [[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || continue
+      name="${key//[^A-Za-z0-9_.-]/_}.$service.gitconfig"
+      file="$work/auto/$name"
+      if [[ ! -f "$file" ]]; then
+        git config --file "$file" user.name "$(_user_value "$key" 2)"
+        git config --file "$file" user.email "$(_user_value "$key" 3)"
+        # Sends owner/repo to the helper, so each push gets the exact account.
+        git config --file "$file" "credential.https://$host.useHttpPath" true
+      fi
+      glob=$(_case_glob "$owner")
+      for url in "https://$host/$glob/**" "https://*@$host/$glob/**" \
+        "git@$host:$glob/**" "ssh://git@$host/$glob/**"; do
+        git config --file "$main" --add \
+          "includeIf.hasconfig:remote.*.url:$url.path" "auto/$name"
+      done
+      lower=$(_lower "$owner")
+      git config --file "$main" "credential.https://$host/$owner.useHttpPath" true
+      [[ "$lower" != "$owner" ]] &&
+        git config --file "$main" "credential.https://$host/$lower.useHttpPath" true
+    done < <(_owner_rules)
+  fi
+
+  rm -rf "$GSU_AUTO_DIR"
+  mv "$work/auto" "$GSU_AUTO_DIR" && mv "$main" "$GSU_AUTO_CONFIG"
+  local status=$?
+  rm -rf "$work"
+  return "$status"
+}
+
+_host_service() {
+  case "$1" in
+    github.com)    echo github ;;
+    gitlab.com)    echo gitlab ;;
+    bitbucket.org) echo bitbucket ;;
+    dev.azure.com) echo azure ;;
+    *) return 1 ;;
+  esac
+}
+
+# Repositories set up by hand name this helper in .git/config; keep it working.
+_upgrade_repo_helper() {
+  local shim="$GSU_INSTALL_DIR/git-credential-gsu-local"
+  [[ -f "$shim" && -x "$GSU_INSTALL_DIR/gsu" ]] || return 0
+  grep -q 'gsu' "$shim" || return 0
+  cat > "$shim" <<'SHIM'
+#!/usr/bin/env bash
+# Managed by gsu. Kept for repositories that name this helper in .git/config.
+exec "$(dirname "$0")/gsu" credential "${1:-}" --repo-user
+SHIM
+  chmod 755 "$shim"
+}
+
+# Rebuild everything from the user list. Safe to run at any time.
+_auto_sync() {
+  local key
+  _ensure_config_dir
+  [[ -n "$(_all_keys)" || -f "$GSU_AUTO_CONFIG" ]] || return 0
+  if [[ "${1:-}" == "--lookup" ]]; then
+    while IFS= read -r key; do
+      _learn_login "$key"
+    done < <(_all_keys)
+  fi
+  _auto_write_rules || { warn "Could not write the automatic switching rules."; return 1; }
+  _auto_write_machine
+  if _auto_machine_on; then
+    _include_install
+    while IFS= read -r key; do
+      _configure_user_credential_helpers "$(_find_user "$key")"
+    done < <(_all_keys)
+  fi
+  _upgrade_repo_helper
+  printf '%s\n' "$GSU_VERSION" > "$GSU_CONFIG_DIR/auto.stamp"
+}
+
+# First run of a new version: set up without being asked.
+_auto_ensure() {
+  [[ "$(cat "$GSU_CONFIG_DIR/auto.stamp" 2>/dev/null)" == "$GSU_VERSION" ]] && return 0
+  [[ -n "$(_all_keys)" ]] || return 0
+  _auto_sync --lookup || return 0
+  _auto_machine_on &&
+    echo "gsu: automatic account switching is on (gsu auto to review, gsu auto off to disable)." >&2
+  return 0
+}
+
+_repo_unpin_machine() {
+  git config --local --unset-all include.path \
+    "$(basename "$GSU_CONFIG_DIR" | sed 's/\./\\./g')/auto/machine\\.gitconfig\$" >/dev/null 2>&1 || true
+}
+
+# With switching off, a repository without its own identity uses the machine's.
+_repo_pin_machine() {
+  _repo_unpin_machine
+  git config --local --get user.email >/dev/null 2>&1 && return 0
+  _auto_write_machine
+  git config --local --add include.path "$(_git_path "$GSU_AUTO_MACHINE")"
+}
+
+_auto_status() {
+  local host owner key source
+  echo
+  if _auto_machine_on; then
+    ok "Automatic account switching is ${BOLD}on${NC} for this machine."
+  else
+    warn "Automatic account switching is off for this machine (gsu auto on)."
+  fi
+  if git rev-parse --git-dir >/dev/null 2>&1; then
+    _auto_repo_on && info "This repository: on" || warn "This repository: off (gsu auto on --repo)"
+  fi
+  _git_supports_auto ||
+    warn "This Git is older than 2.36: tokens switch, commit names and emails do not."
+  echo
+  hdr "  Repository owner → user"
+  while IFS='|' read -r host owner key source; do
+    echo "  $host/$owner → $key  ${DIM}($source)${NC}"
+  done < <(_owner_rules) | sed 's/(map)/(added by you)/; s/(name)/(same name)/; s/(login)/(token login)/'
+  echo
+}
+
+cmd_auto() {
+  local action="${1:-status}" scope="${2:-}"
+  [[ -z "$scope" || "$scope" == "--repo" || "$scope" == "--lookup" || "$scope" == "--quiet" ]] ||
+    die "Usage: gsu auto [status|on|off] [--repo] | gsu auto sync [--lookup]"
+  if [[ "$scope" == "--repo" ]]; then
+    git rev-parse --git-dir >/dev/null 2>&1 || die "Not in a git repository."
+  fi
+
+  case "$action" in
+    status) _auto_status ;;
+    sync)
+      _auto_sync "$scope" || return 1
+      [[ "$scope" == "--quiet" ]] || ok "Automatic switching rules rebuilt."
+      ;;
+    off)
+      if [[ "$scope" == "--repo" ]]; then
+        git config --local gsu.auto false
+        _repo_pin_machine
+        ok "Automatic switching is off for this repository."
+      else
+        : > "$GSU_CONFIG_DIR/auto.off"
+        _auto_sync
+        ok "Automatic switching is off for this machine. Repositories use the current user."
+      fi
+      ;;
+    on)
+      if [[ "$scope" == "--repo" ]]; then
+        git config --local --unset gsu.auto 2>/dev/null || true
+        _repo_unpin_machine
+        ok "Automatic switching is on for this repository."
+        _auto_machine_on || warn "It is still off for this machine (gsu auto on)."
+      else
+        rm -f "$GSU_CONFIG_DIR/auto.off"
+        _auto_sync --lookup
+        ok "Automatic switching is on for this machine."
+      fi
+      ;;
+    *) die "Usage: gsu auto [status|on|off] [--repo] | gsu auto sync [--lookup]" ;;
+  esac
+}
+
+# ── Owners ────────────────────────────────────────────────────────────────────
+
+# Rewrite the owners file, keeping the lines an awk condition accepts.
+_owners_keep() {
+  local condition="$1" tmp
+  shift
+  [[ -f "$GSU_OWNERS_FILE" ]] || return 0
+  tmp=$(mktemp "$GSU_CONFIG_DIR/.owners.XXXXXX") || return 1
+  awk -F'|' "$@" "$condition" "$GSU_OWNERS_FILE" > "$tmp" && mv "$tmp" "$GSU_OWNERS_FILE"
+}
+
+_owner_forget_key() { _owners_keep '$3 != k' -v k="$1"; }
+_owner_forget_login() { _owners_keep '!($3 == k && $4 == "login")' -v k="$1"; }
+
+cmd_owner() {
+  local action="${1:-list}" owner="${2:-}" key="${3:-}" service="${4:-github}" host
+  case "$action" in
+    list) _auto_status ;;
+    add)
+      [[ -n "$owner" && -n "$key" ]] || die "Usage: gsu owner add <owner> <key> [service]"
+      [[ "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "Invalid owner name: $owner"
+      _user_exists "$key" || die "User '$key' not found."
+      host=$(_service_host "$service") || exit 1
+      _owners_keep '!($1 == h && tolower($2) == o && $4 == "map")' \
+        -v h="$host" -v o="$(_lower "$owner")"
+      printf '%s|%s|%s|map\n' "$host" "$owner" "$key" >> "$GSU_OWNERS_FILE"
+      _auto_sync
+      ok "Repositories of '$owner' on $host now use '$key'."
+      ;;
+    remove|rm)
+      [[ -n "$owner" ]] || die "Usage: gsu owner remove <owner> [service]"
+      host=$(_service_host "${key:-github}") || exit 1
+      _owners_keep '!($1 == h && tolower($2) == o && $4 == "map")' \
+        -v h="$host" -v o="$(_lower "$owner")"
+      _auto_sync
+      ok "Removed the mapping for '$owner' on $host."
+      ;;
+    *) die "Usage: gsu owner [list | add <owner> <key> | remove <owner>]" ;;
+  esac
+}
+
+# ── GitHub API ────────────────────────────────────────────────────────────────
+
+# _github_api <token> <method> <path> [json]  — sets API_STATUS and API_BODY.
+# The token goes to curl on stdin, so it never appears in the process list.
+_github_api() {
+  local token="$1" method="$2" path="$3" body="${4:-}" response
+  local args=(-sS -K - -m 20 -X "$method" -H "Accept: application/vnd.github+json"
+    -H "User-Agent: gsu" -w '\n%{http_code}')
+  API_STATUS="000" API_BODY=""
+  command -v curl >/dev/null 2>&1 || return 1
+  [[ "$token" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+  [[ -n "$body" ]] && args+=(--data "$body")
+  response=$(printf 'header = "Authorization: Bearer %s"\n' "$token" |
+    curl "${args[@]}" "https://api.github.com$path" 2>/dev/null) || return 1
+  API_STATUS="${response##*$'\n'}"
+  API_BODY="${response%$'\n'*}"
+}
+
+_json_string() {
+  printf '%s' "$2" | grep -o "\"$1\":[[:space:]]*\"[^\"]*\"" | head -n1 |
+    sed -E 's/^"[^"]*":[[:space:]]*"(.*)"$/\1/'
+}
+
+# Prints a user's GitHub token; fails when there is none.
+_github_token() {
+  local line; line=$(_find_user "$1")
+  [[ -n "$line" ]] || return 1
+  [[ -n "$(_field_token_labels "$(_get_field "$line" 4)")" ]] || return 1
+  _credential_token "$1" github "$(_get_field "$line" 4)" 2>/dev/null
+}
+
+# Remember which GitHub login a user's token belongs to.
+_learn_login() {
+  local key="$1" token login
+  if [[ "${2:-}" != "--refresh" ]] &&
+    _owner_entries | awk -F'|' -v k="$key" '$3 == k && $4 == "login" { f = 1 } END { exit !f }'; then
+    return 0
+  fi
+  token=$(_github_token "$key") || return 0
+  _github_api "$token" GET /user || return 0
+  [[ "$API_STATUS" == "200" ]] || return 0
+  login=$(_json_string login "$API_BODY")
+  [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 0
+  _owner_forget_login "$key"
+  printf 'github.com|%s|%s|login\n' "$login" "$key" >> "$GSU_OWNERS_FILE"
+  chmod 600 "$GSU_OWNERS_FILE"
+}
+
+# ── gsu doctor ────────────────────────────────────────────────────────────────
+
+_problem() { warn "$*"; DOCTOR_PROBLEMS=$((DOCTOR_PROBLEMS + 1)); }
+
+_fixed() { ok "Fixed: $*"; DOCTOR_PROBLEMS=$((DOCTOR_PROBLEMS - 1)); }
+
+# The helper Git would ask first for <url>.
+_first_helper() {
+  local host="$1" helper first=""
+  while IFS= read -r helper; do
+    if [[ -z "$helper" ]]; then
+      first=""
+    elif [[ -z "$first" ]]; then
+      first="$helper"
+    fi
+  done < <(git config --get-regexp '^credential\.(https://'"${host//./\\.}"'\.)?helper$' 2>/dev/null |
+    sed -E 's/^[^ ]+ ?//')
+  printf '%s' "$first"
+}
+
+_doctor_setup() {
+  local fix="$1" key has_token=0
+  _git_supports_auto ||
+    _problem "Git is older than 2.36, so commit names and emails do not switch. Update Git."
+  if _auto_machine_on; then
+    ok "Automatic switching is on for this machine."
+    if ! _include_in_place || [[ ! -f "$GSU_AUTO_CONFIG" ]]; then
+      _problem "The switching rules are not active in the global Git config."
+      [[ "$fix" -eq 1 ]] && _auto_sync && _fixed "rebuilt the switching rules."
+    fi
+  else
+    warn "Automatic switching is off for this machine (gsu auto on)."
+  fi
+  while IFS= read -r key; do
+    _key_has_token "$key" github && has_token=1
+  done < <(_all_keys)
+  if [[ "$has_token" -eq 1 ]] &&
+    ! _is_gsu_helper "$(_machine_git_config --get-all credential.https://github.com.helper |
+      awk '$0 == "" { first = ""; next } first == "" { first = $0 } END { print first }')"; then
+    _problem "gsu is not the first Git credential helper for github.com."
+    [[ "$fix" -eq 1 ]] && _install_credential_helper github.com &&
+      _fixed "gsu now answers first for github.com."
+  fi
+}
+
+_doctor_token() {
+  local key="$1" owner="$2" repo="$3" token login
+  token=$(_github_token "$key") || { _problem "No GitHub token saved for '$key': gsu token $key github"; return; }
+  _github_api "$token" GET /user || { warn "Could not reach GitHub to check the token."; return; }
+  if [[ "$API_STATUS" != "200" ]]; then
+    _problem "The token of '$key' does not work (HTTP $API_STATUS): gsu token $key github"
+    return
+  fi
+  login=$(_json_string login "$API_BODY")
+  ok "The token of '$key' works (GitHub login: $login)."
+  _github_api "$token" GET "/repos/$owner/$repo" || return
+  if [[ "$API_STATUS" != "200" ]]; then
+    _problem "'$login' cannot see $owner/$repo (HTTP $API_STATUS): no access, or it does not exist yet."
+  elif printf '%s' "$API_BODY" | grep -Eq '"push":[[:space:]]*true'; then
+    ok "'$login' can push to $owner/$repo."
+  else
+    _problem "'$login' can read $owner/$repo but cannot push to it."
+  fi
+}
+
+cmd_doctor() {
+  local fix=0 url host owner repo email name source commit_keys push_key="" owner_key="" helper
+  [[ "${1:-}" == "--fix" ]] && fix=1
+  [[ -z "${1:-}" || "${1:-}" == "--fix" ]] || die "Usage: gsu doctor [--fix]"
+  DOCTOR_PROBLEMS=0
+  echo
+  hdr "  gsu doctor"
+  _doctor_setup "$fix"
+
+  if ! git rev-parse --git-dir >/dev/null 2>&1; then
+    info "Run this inside a repository to check its account."
+    echo
+    [[ "$DOCTOR_PROBLEMS" -eq 0 ]]
+    return
+  fi
+  _auto_repo_on || warn "Automatic switching is off for this repository (gsu auto on --repo)."
+
+  if ! url=$(_repo_remote_url) || ! _parse_remote "$url"; then
+    info "No remote yet. Commits use: $(git config user.name) <$(git config user.email)>"
+    echo
+    [[ "$DOCTOR_PROBLEMS" -eq 0 ]]
+    return
+  fi
+  host="$REMOTE_HOST" owner="$REMOTE_OWNER" repo="$REMOTE_REPO"
+  local protocol="$REMOTE_PROTO"
+  info "Remote: $host/$owner/$repo ($protocol)"
+  owner_key=$(_owner_key "$host" "$owner")
+
+  name=$(git config user.name 2>/dev/null)
+  email=$(git config user.email 2>/dev/null)
+  source=$(git config --show-origin --get user.email 2>/dev/null | cut -f1)
+  case "$source" in
+    *"$(basename "$GSU_CONFIG_DIR")/auto/machine"*) source="machine-wide user" ;;
+    *"$(basename "$GSU_CONFIG_DIR")/auto/"*) source="owner rule" ;;
+    file:.git/config|*/.git/config) source="set in this repository" ;;
+    *) source="machine-wide setting" ;;
+  esac
+  commit_keys=$(_email_keys "$email" | tr '\n' ' ')
+  info "Commits as: $name <$email>  [user: ${commit_keys:-none }— $source]"
+
+  if [[ "$protocol" != "https" ]]; then
+    info "Pushes over $protocol use your SSH key; gsu tokens are not involved."
+  elif _host_service "$host" >/dev/null; then
+    local path="" username="" service
+    service=$(_host_service "$host")
+    [[ "$(git config --bool --get-urlmatch credential.useHttpPath "https://$host/$owner/$repo" 2>/dev/null)" == "true" ]] &&
+      path="$owner/$repo"
+    [[ "$url" == https://*@* ]] && username="${url#https://}" && username="${username%%@*}" &&
+      username="${username%%:*}"
+    helper=$(_first_helper "$host")
+    if ! _is_gsu_helper "$helper"; then
+      _problem "Git asks another helper before gsu here: ${helper:-none}"
+    elif _pick_account "$service" "$host" "$path" "$username" \
+      "$([[ "$helper" == *git-credential-gsu-local ]] && echo 1 || echo 0)"; then
+      push_key="$PICKED_KEY"
+      info "Pushes as: $push_key"
+      [[ "$service" == "github" ]] && _doctor_token "$push_key" "$owner" "$repo"
+    else
+      _problem "gsu has no token for this repository: gsu token ${owner_key:-<key>} $service"
+    fi
+  fi
+
+  if [[ -n "$push_key" && " $commit_keys" != *" $push_key "* ]]; then
+    _problem "Commits and pushes use different accounts."
+    if [[ "$fix" -eq 1 ]] && ! git config --local --get user.email >/dev/null 2>&1; then
+      cmd_local "$push_key" >/dev/null && _fixed "this repository now commits as '$push_key'."
+    else
+      info "To use one account: gsu local ${owner_key:-$push_key}"
+    fi
+  fi
+  if [[ -n "$owner_key" && -n "$push_key" && "$owner_key" != "$push_key" ]]; then
+    _problem "'$owner' is your account '$owner_key', but this repo pushes as '$push_key'."
+    info "To switch: gsu local $owner_key"
+  fi
+
+  echo
+  if [[ "$DOCTOR_PROBLEMS" -eq 0 ]]; then
+    ok "No problems found."
+  else
+    warn "$DOCTOR_PROBLEMS problem(s).$([[ "$fix" -eq 0 ]] && echo ' Try: gsu doctor --fix')"
+  fi
+  echo
+  [[ "$DOCTOR_PROBLEMS" -eq 0 ]]
+}
+
+# ── gsu repo ──────────────────────────────────────────────────────────────────
+
+cmd_repo() {
+  local usage="Usage: gsu repo create <[owner/]name> [--public] [--user <key>] [--add-remote]"
+  [[ "${1:-}" == "create" ]] || die "$usage"
+  shift
+  local target="" private=true key="" add_remote=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --public) private=false ;;
+      --private) private=true ;;
+      --add-remote) add_remote=1 ;;
+      --user) [[ -n "${2:-}" ]] || die "$usage"; key="$2"; shift ;;
+      -*) die "$usage" ;;
+      *) [[ -z "$target" ]] || die "$usage"; target="$1" ;;
+    esac
+    shift
+  done
+  [[ -n "$target" ]] || die "$usage"
+
+  local owner="" name="$target"
+  [[ "$target" == */* ]] && owner="${target%%/*}" name="${target#*/}"
+  [[ "$name" =~ ^[A-Za-z0-9_.-]+$ ]] || die "Invalid repository name: $name"
+  [[ -z "$owner" || "$owner" =~ ^[A-Za-z0-9_.-]+$ ]] || die "Invalid owner: $owner"
+
+  [[ -n "$key" ]] || key=$(_owner_key github.com "$owner")
+  # otherwise whoever commits here (local identity, owner rule or machine user)
+  [[ -n "$key" ]] || key=$(_email_keys "$(git config user.email 2>/dev/null)" | head -n1)
+  [[ -n "$key" ]] || key=$(_get_current)
+  _user_exists "$key" || die "No user to create it with. Add --user <key>."
+
+  local token login endpoint
+  token=$(_github_token "$key") || die "No GitHub token saved for '$key': gsu token $key github"
+  _github_api "$token" GET /user || die "Could not reach GitHub."
+  [[ "$API_STATUS" == "200" ]] || die "The token of '$key' does not work (HTTP $API_STATUS)."
+  login=$(_json_string login "$API_BODY")
+  [[ -n "$owner" ]] || owner="$login"
+  if [[ "$(_lower "$owner")" == "$(_lower "$login")" ]]; then
+    endpoint="/user/repos"
+  else
+    endpoint="/orgs/$owner/repos"
+  fi
+
+  info "Creating $owner/$name as '$key' (GitHub login: $login)..."
+  _github_api "$token" POST "$endpoint" "{\"name\":\"$name\",\"private\":$private}" ||
+    die "Could not reach GitHub."
+  [[ "$API_STATUS" == "201" ]] ||
+    die "GitHub refused (HTTP $API_STATUS): $(_json_string message "$API_BODY")"
+
+  local url="https://github.com/$owner/$name.git"
+  ok "Created $([[ "$private" == true ]] && echo private || echo public) repository: $url"
+  if [[ "$add_remote" -eq 1 ]]; then
+    if ! git rev-parse --git-dir >/dev/null 2>&1; then
+      warn "Not in a git repository; no remote added."
+    elif git remote get-url origin >/dev/null 2>&1; then
+      warn "'origin' already exists; it was not changed."
+    else
+      git remote add origin "$url" && ok "Added it as 'origin'."
+    fi
+  fi
+}
+# ── Shell completions (generated from completions/) ──────────────────────────
 _comp_zsh() {
-cat <<'ZSH_COMP'
+cat <<'GSU_COMPLETION_EOF'
 #compdef gsu
 
+# gsu — Git Switch User — Zsh completion
+# Install: gsu completions zsh > ~/.local/share/zsh/site-functions/_gsu
+#          (or to ~/.oh-my-zsh/completions/_gsu for Oh My Zsh)
+
 _gsu() {
-  local -a commands users
+  local -a commands users services
   commands=(
     'list:List all configured users'
-    'ls:List all configured users'
+    'ls:List all configured users (alias)'
     'use:Switch to a user'
     'add:Add a new user'
     'remove:Remove a user'
-    'rm:Remove a user'
-    'edit:Edit a user'
-    'show:Show user details'
-    'token:Set/update a token'
-    'tokens:Manage all tokens for a user'
-    'token-remove:Remove a specific token'
+    'rm:Remove a user (alias)'
+    'edit:Edit a user name/email'
+    'show:Show current or named user'
+    'whoami:Show current user (alias for show)'
+    'token:Set or update a token for a service'
+    'tokens:View and manage all tokens for a user'
+    'token-remove:Remove a specific named token'
     'migrate-tokens:Move plaintext tokens to the OS keyring'
     'credential:Configure Git credential helper'
+    'auto:Automatic account switching'
+    'owner:Map a repository owner to a user'
+    'doctor:Check which account this repo uses'
+    'repo:Create a GitHub repository'
     'local:Set per-repo git identity'
     'local-clear:Remove per-repo identity override'
     'export:Export users to file (tokens masked)'
-    'import:Import users from file'
+    'import:Import users from .conf file'
     'update:Update gsu to latest version'
-    'version:Show version'
-    'completions:Print shell completions'
+    'version:Show current version'
+    'completions:Print shell completion script'
     'help:Show help'
   )
 
   local user_keys
   user_keys=($(gsu _keys 2>/dev/null))
-  local services=(github gitlab bitbucket azure)
+  services=(github gitlab bitbucket azure)
 
   case $CURRENT in
     2)
-      _describe 'command'  commands
-      _describe 'user key' user_keys && ret=0
+      _describe 'gsu command' commands
+      _describe 'user key' user_keys
       ;;
     3)
       case ${words[2]} in
@@ -1473,6 +2296,18 @@ _gsu() {
           compadd bash zsh fish ;;
         credential)
           compadd install ;;
+        auto)
+          compadd status on off sync ;;
+        owner)
+          compadd list add remove ;;
+        doctor)
+          compadd -- --fix ;;
+        repo)
+          compadd create ;;
+        export)
+          _files ;;
+        import)
+          _files ;;
       esac
       ;;
     4)
@@ -1487,91 +2322,148 @@ _gsu() {
 }
 
 _gsu "$@"
-ZSH_COMP
+GSU_COMPLETION_EOF
 }
 
 _comp_bash() {
-cat <<'BASH_COMP'
+cat <<'GSU_COMPLETION_EOF'
+# gsu — Git Switch User — Bash completion
+# Install: gsu completions bash > ~/.bash_completion.d/gsu
+#          Then add to ~/.bashrc:  source ~/.bash_completion.d/gsu
+
 _gsu_completions() {
   local cur="${COMP_WORDS[COMP_CWORD]}"
   local prev="${COMP_WORDS[COMP_CWORD-1]}"
-  local cmds="list ls use add remove rm edit show token tokens token-remove migrate-tokens credential local local-clear export import update version completions help"
+  local cmd="${COMP_WORDS[1]}"
+
+  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help"
   local user_keys; user_keys=$(gsu _keys 2>/dev/null | tr '\n' ' ')
   local services="github gitlab bitbucket azure"
+
   COMPREPLY=()
 
-  case "$prev" in
-    gsu)
-      COMPREPLY=($(compgen -W "$cmds $user_keys" -- "$cur")) ;;
-    use|show|remove|rm|edit|tokens|token|token-remove|local)
-      COMPREPLY=($(compgen -W "$user_keys" -- "$cur")) ;;
-    completions)
-      COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
-    migrate-tokens)
-      COMPREPLY=($(compgen -W "--legacy" -- "$cur")) ;;
-    credential)
-      COMPREPLY=($(compgen -W "install" -- "$cur")) ;;
-  esac
+  # Word 1 (right after 'gsu'): complete commands OR user keys
+  if [[ $COMP_CWORD -eq 1 ]]; then
+    COMPREPLY=($(compgen -W "$all_cmds $user_keys" -- "$cur"))
+    return
+  fi
 
-  # 4th word: service after token/token-remove <user>, or credential install
-  if [[ ${COMP_CWORD} -eq 3 ]]; then
-    case "${COMP_WORDS[1]}" in
+  # Word 2: depends on prior command
+  if [[ $COMP_CWORD -eq 2 ]]; then
+    case "$cmd" in
+      use|show|remove|rm|edit|tokens|token|token-remove|local)
+        COMPREPLY=($(compgen -W "$user_keys" -- "$cur")) ;;
+      completions)
+        COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur")) ;;
+      migrate-tokens)
+        COMPREPLY=($(compgen -W "--legacy" -- "$cur")) ;;
+      export|import)
+        COMPREPLY=($(compgen -f -- "$cur")) ;;
+      credential)
+        COMPREPLY=($(compgen -W "install" -- "$cur")) ;;
+      auto)
+        COMPREPLY=($(compgen -W "status on off sync" -- "$cur")) ;;
+      owner)
+        COMPREPLY=($(compgen -W "list add remove" -- "$cur")) ;;
+      doctor)
+        COMPREPLY=($(compgen -W "--fix" -- "$cur")) ;;
+      repo)
+        COMPREPLY=($(compgen -W "create" -- "$cur")) ;;
+    esac
+    return
+  fi
+
+  # Word 3: service after token/token-remove <user>, or credential install
+  if [[ $COMP_CWORD -eq 3 ]]; then
+    case "$cmd" in
       token|token-remove)
         COMPREPLY=($(compgen -W "$services" -- "$cur")) ;;
       credential)
         [[ "${COMP_WORDS[2]}" == "install" ]] &&
           COMPREPLY=($(compgen -W "$services" -- "$cur")) ;;
     esac
+    return
   fi
 }
 
 complete -F _gsu_completions gsu
-BASH_COMP
+GSU_COMPLETION_EOF
 }
 
 _comp_fish() {
-cat <<'FISH_COMP'
+cat <<'GSU_COMPLETION_EOF'
+# gsu — Git Switch User — Fish completion
+# Install: gsu completions fish > ~/.config/fish/completions/gsu.fish
+
 function __gsu_users
     gsu _keys 2>/dev/null
 end
 
-set -l gsu_cmds list ls use add remove rm edit show token tokens token-remove migrate-tokens credential local local-clear export import update version completions help
+function __gsu_no_subcommand
+    set -l cmds list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help
+    not __fish_seen_subcommand_from $cmds
+end
 
+# Disable file completions globally for gsu
 complete -c gsu -f
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "(__gsu_users)" -d "Switch to user"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "list ls"       -d "List users"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "use"           -d "Switch user"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "add"           -d "Add new user"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "remove rm"     -d "Remove user"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "edit"          -d "Edit user"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "show"          -d "Show user details"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "token"         -d "Set a token"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "tokens"        -d "Manage tokens"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "token-remove"  -d "Remove a token"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "migrate-tokens" -d "Secure existing tokens"
+
+# Direct user switch (when no subcommand seen)
+complete -c gsu -n "__gsu_no_subcommand" -a "(__gsu_users)" -d "Switch to user"
+
+# Subcommands
+complete -c gsu -n "__gsu_no_subcommand" -a "list"         -d "List all users"
+complete -c gsu -n "__gsu_no_subcommand" -a "ls"           -d "List all users"
+complete -c gsu -n "__gsu_no_subcommand" -a "use"          -d "Switch to a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "add"          -d "Add a new user"
+complete -c gsu -n "__gsu_no_subcommand" -a "remove"       -d "Remove a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "rm"           -d "Remove a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "edit"         -d "Edit user name/email"
+complete -c gsu -n "__gsu_no_subcommand" -a "show"         -d "Show current/named user"
+complete -c gsu -n "__gsu_no_subcommand" -a "whoami"       -d "Show current user"
+complete -c gsu -n "__gsu_no_subcommand" -a "token"        -d "Set/update a token"
+complete -c gsu -n "__gsu_no_subcommand" -a "tokens"       -d "Manage all tokens"
+complete -c gsu -n "__gsu_no_subcommand" -a "token-remove" -d "Remove a token"
+complete -c gsu -n "__gsu_no_subcommand" -a "migrate-tokens" -d "Secure existing tokens"
 complete -c gsu -n "__fish_seen_subcommand_from migrate-tokens" -a "--legacy"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "credential"    -d "Configure Git credentials"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "local"         -d "Per-repo identity"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "local-clear"   -d "Clear per-repo identity"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "export"        -d "Export users"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "import"        -d "Import users"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "update"        -d "Update gsu"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "version"       -d "Show version"
-complete -c gsu -n "not __fish_seen_subcommand_from $gsu_cmds" -a "help"          -d "Show help"
+complete -c gsu -n "__gsu_no_subcommand" -a "credential"   -d "Configure Git credentials"
+complete -c gsu -n "__gsu_no_subcommand" -a "auto"         -d "Automatic account switching"
+complete -c gsu -n "__gsu_no_subcommand" -a "owner"        -d "Map an owner to a user"
+complete -c gsu -n "__gsu_no_subcommand" -a "doctor"       -d "Check this repo's account"
+complete -c gsu -n "__gsu_no_subcommand" -a "repo"         -d "Create a GitHub repository"
+complete -c gsu -n "__gsu_no_subcommand" -a "local"        -d "Per-repo identity"
+complete -c gsu -n "__gsu_no_subcommand" -a "local-clear"  -d "Clear per-repo identity"
+complete -c gsu -n "__gsu_no_subcommand" -a "export"       -d "Export users (masked)"
+complete -c gsu -n "__gsu_no_subcommand" -a "import"       -d "Import users from file"
+complete -c gsu -n "__gsu_no_subcommand" -a "update"       -d "Update gsu"
+complete -c gsu -n "__gsu_no_subcommand" -a "version"      -d "Show version"
+complete -c gsu -n "__gsu_no_subcommand" -a "completions"  -d "Print completion script"
+complete -c gsu -n "__gsu_no_subcommand" -a "help"         -d "Show help"
 
-complete -c gsu -n "__fish_seen_subcommand_from use show remove rm edit tokens token token-remove local" \
-  -a "(__gsu_users)"
+# User argument for subcommands that take a user key
+for _gsu_cmd in use show remove rm edit tokens token token-remove local
+    complete -c gsu -n "__fish_seen_subcommand_from $_gsu_cmd; and test (count (commandline -opc)) -eq 2" \
+        -a "(__gsu_users)"
+end
 
-complete -c gsu -n "__fish_seen_subcommand_from token token-remove; and test (count (commandline -opc)) -eq 3" \
-  -a "github gitlab bitbucket azure"
+# Service argument for token/token-remove after user key
+for _gsu_cmd in token token-remove
+    complete -c gsu -n "__fish_seen_subcommand_from $_gsu_cmd; and test (count (commandline -opc)) -eq 3" \
+        -a "github gitlab bitbucket azure"
+end
 
 complete -c gsu -n "__fish_seen_subcommand_from credential; and test (count (commandline -opc)) -eq 2" \
-  -a "install"
+        -a "install"
 complete -c gsu -n "__fish_seen_subcommand_from credential; and test (count (commandline -opc)) -eq 3" \
-  -a "github gitlab bitbucket azure"
+        -a "github gitlab bitbucket azure"
 
-complete -c gsu -n "__fish_seen_subcommand_from completions" -a "bash zsh fish"
-FISH_COMP
+# Shell argument for completions
+complete -c gsu -n "__fish_seen_subcommand_from completions; and test (count (commandline -opc)) -eq 2" \
+    -a "bash zsh fish"
+complete -c gsu -n "__fish_seen_subcommand_from auto" -a "status on off sync"
+complete -c gsu -n "__fish_seen_subcommand_from owner" -a "list add remove"
+complete -c gsu -n "__fish_seen_subcommand_from doctor" -a "--fix"
+complete -c gsu -n "__fish_seen_subcommand_from repo" -a "create"
+GSU_COMPLETION_EOF
 }
 
 # ── Help ──────────────────────────────────────────────────────────────────────
@@ -1607,6 +2499,16 @@ cmd_help() {
   echo -e "${BOLD}PER-REPO IDENTITY${NC}"
   echo "  gsu local        [key]            Set local identity for current repo"
   echo "  gsu local-clear                   Remove local identity override"
+  echo
+  echo -e "${BOLD}AUTOMATIC ACCOUNT SWITCHING${NC} ${DIM}(on by default)${NC}"
+  echo "  gsu auto                          Show state and which owner uses which user"
+  echo "  gsu auto off | on [--repo]        Turn off/on for this machine or this repo"
+  echo "  gsu auto sync [--lookup]          Rebuild the rules (--lookup asks GitHub logins)"
+  echo "  gsu owner add <owner> <key>       Use <key> for an organisation or other owner"
+  echo "  gsu owner remove <owner>          Forget that"
+  echo "  gsu doctor [--fix]                Check which account this repo commits/pushes as"
+  echo "  gsu repo create <[owner/]name>    Create a private GitHub repository"
+  echo "      [--public] [--user <key>] [--add-remote]"
   echo
   echo -e "${BOLD}IMPORT / EXPORT${NC}"
   echo "  gsu export  [file]                Export users (tokens masked)"
@@ -1644,8 +2546,13 @@ main() {
   local cmd="${1:-}"
 
   case "$cmd" in
-    "")                       _migrate_legacy; cmd_show ;;
-    current|show|whoami)      _migrate_legacy; cmd_show "${2:-}" ;;
+    credential|_keys|version|-v|--version|help|-h|--help|completions|completion|update|auto|export) ;;
+    *) _migrate_legacy; _auto_ensure ;;
+  esac
+
+  case "$cmd" in
+    "")                       cmd_show ;;
+    current|show|whoami)      cmd_show "${2:-}" ;;
     list|ls)                  cmd_list ;;
     use|switch)               cmd_use "${2:-}" ;;
     add|new)                  cmd_add "${2:-}" "${3:-}" "${4:-}" ;;
@@ -1656,7 +2563,11 @@ main() {
     token-remove|token-rm)    cmd_token_remove "${2:-}" "${3:-}" "${4:-}" ;;
     migrate-tokens)           cmd_migrate_tokens "${2:-}" ;;
     credential)               cmd_credential "${2:-}" "${3:-}" ;;
-    local)                    _migrate_legacy; cmd_local "${2:-}" ;;
+    auto)                     shift; cmd_auto "$@" ;;
+    owner|owners)             shift; cmd_owner "$@" ;;
+    doctor)                   shift; cmd_doctor "$@" ;;
+    repo)                     shift; cmd_repo "$@" ;;
+    local)                    cmd_local "${2:-}" ;;
     local-clear)              cmd_local_clear ;;
     export)                   cmd_export "${2:-}" ;;
     import)                   cmd_import "${2:-}" ;;
@@ -1667,7 +2578,6 @@ main() {
     _keys)                    _cmd_keys ;;   # internal — for completions
     *)
       # Direct user switch shorthand: gsu <key>
-      _migrate_legacy
       if _user_exists "$cmd"; then
         cmd_use "$cmd"
       else

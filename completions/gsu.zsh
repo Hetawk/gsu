@@ -21,6 +21,10 @@ _gsu() {
     'token-remove:Remove a specific named token'
     'migrate-tokens:Move plaintext tokens to the OS keyring'
     'credential:Configure Git credential helper'
+    'auto:Automatic account switching'
+    'owner:Map a repository owner to a user'
+    'doctor:Check which account this repo uses'
+    'repo:Create a GitHub repository'
     'local:Set per-repo git identity'
     'local-clear:Remove per-repo identity override'
     'export:Export users to file (tokens masked)'
@@ -50,6 +54,14 @@ _gsu() {
           compadd bash zsh fish ;;
         credential)
           compadd install ;;
+        auto)
+          compadd status on off sync ;;
+        owner)
+          compadd list add remove ;;
+        doctor)
+          compadd -- --fix ;;
+        repo)
+          compadd create ;;
         export)
           _files ;;
         import)

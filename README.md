@@ -7,6 +7,8 @@
 
 ## Features
 
+- **Switches by itself**: each repository uses the account of its owner, for
+  commits and pushes, without changing the machine-wide user
 - **One command to switch**: `gsu hetawk` — switch identity and use its saved Git tokens
 - **Secure token storage**: secrets use macOS Keychain, Windows Credential Locker,
   or Linux Secret Service/KWallet; GSU never falls back to plaintext storage
@@ -98,6 +100,69 @@ gsu help                   # full command reference
 ---
 
 ## Usage
+
+### Automatic account switching
+
+On by default. The account is chosen from the owner in the repository's remote
+(`github.com/<owner>/<repo>`), so a fresh clone commits and pushes as the right
+user with nothing to set up:
+
+```bash
+git clone https://github.com/Hetawk/gsu.git
+cd gsu
+git config user.email        # the Hetawk account's email
+git push                     # the Hetawk account's token
+```
+
+An owner belongs to a user when, in this order:
+
+1. you said so: `gsu owner add <owner> <key>` (organisations, for example);
+2. a user key has the owner's name (`hetawk` for `Hetawk`);
+3. the user's saved GitHub token belongs to that login.
+
+Users added later are included straight away. Other repositories keep using the
+current user (`gsu use <key>`). The machine-wide user is never changed by this.
+
+```bash
+gsu auto                     # state, and which owner uses which user
+gsu auto off                 # turn it off on this machine
+gsu auto on                  # and back on
+gsu auto off --repo          # off for this repository only
+gsu auto on --repo
+```
+
+A repository's own identity (`gsu local <key>`) wins over its owner. When a push
+uses another account than the owner's, you get a warning first:
+
+```
+gsu: warning: using account 'work' for a repository of 'Hetawk' (your account 'hetawk').
+```
+
+How it works: `~/.gitconfig` includes the generated
+`~/.config/gsu/auto.gitconfig`, which uses Git's
+`includeIf "hasconfig:remote.*.url:..."` rules (Git 2.36 or newer), and gsu's
+credential helper picks the token per repository. With an older Git, tokens
+still switch but commit names and emails do not. SSH remotes get the right name
+and email; which key they push with is up to your SSH configuration.
+
+### Checking a repository
+
+```bash
+gsu doctor                   # who will commit and push, and does the token work
+gsu doctor --fix             # repair what can be repaired
+```
+
+### Creating a GitHub repository
+
+Uses the saved token; it is never printed or put on a command line. Private
+unless you ask for public.
+
+```bash
+gsu repo create my-tool                        # as this repository's account
+gsu repo create ekddigital/my-tool             # as the owner's account
+gsu repo create my-org/my-tool --user work --add-remote
+gsu repo create my-tool --public
+```
 
 ### Switch identities
 
@@ -236,6 +301,7 @@ Git; secrets are not synchronized by exporting or copying `users.conf`.
 
 ```bash
 gsu update                          # download latest version from GitHub
+                                    # (and set up automatic switching)
 gsu version                         # show current version
 gsu -v                              # short version flag
 gsu --version                       # long version flag
@@ -259,6 +325,9 @@ Config is stored in `~/.config/gsu/`:
 ```
 ~/.config/gsu/
 ├── users.conf      ← user profiles and token labels (mode 600)
+├── owners          ← owners you mapped, and logins learned from tokens
+├── auto.gitconfig  ← generated switching rules (with auto/)
+├── auto.off        ← present when switching is off on this machine
 └── current         ← active user key
 ```
 
@@ -316,9 +385,10 @@ curl -fsSL https://github.com/Hetawk/gsu/raw/refs/heads/main/uninstall.sh | bash
 ```bash
 git clone https://github.com/Hetawk/gsu.git
 cd gsu
+make build      # rebuild gsu from src/ (never edit gsu directly)
 make install    # install locally for testing
 make lint       # shellcheck (install via your OS package manager)
-make test       # smoke tests
+make test       # build check, credential, switching and smoke tests
 ```
 
 ---

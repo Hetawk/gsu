@@ -7,7 +7,7 @@ _gsu_completions() {
   local prev="${COMP_WORDS[COMP_CWORD-1]}"
   local cmd="${COMP_WORDS[1]}"
 
-  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential local local-clear export import update version completions help"
+  local all_cmds="list ls use add remove rm edit show whoami token tokens token-remove migrate-tokens credential auto owner doctor repo local local-clear export import update version completions help"
   local user_keys; user_keys=$(gsu _keys 2>/dev/null | tr '\n' ' ')
   local services="github gitlab bitbucket azure"
 
@@ -32,6 +32,14 @@ _gsu_completions() {
         COMPREPLY=($(compgen -f -- "$cur")) ;;
       credential)
         COMPREPLY=($(compgen -W "install" -- "$cur")) ;;
+      auto)
+        COMPREPLY=($(compgen -W "status on off sync" -- "$cur")) ;;
+      owner)
+        COMPREPLY=($(compgen -W "list add remove" -- "$cur")) ;;
+      doctor)
+        COMPREPLY=($(compgen -W "--fix" -- "$cur")) ;;
+      repo)
+        COMPREPLY=($(compgen -W "create" -- "$cur")) ;;
     esac
     return
   fi

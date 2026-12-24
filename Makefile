@@ -11,7 +11,7 @@ ZSH_COMP_DIR  ?= $(HOME)/.local/share/zsh/site-functions
 BASH_COMP_DIR ?= $(HOME)/.bash_completion.d
 FISH_COMP_DIR ?= $(HOME)/.config/fish/completions
 
-.PHONY: install uninstall completions lint test help
+.PHONY: build install uninstall completions lint test help
 
 help:
 	@echo ""
@@ -28,6 +28,9 @@ help:
 	@echo "    BINDIR=$(BINDIR)"
 	@echo "    SHELL_NAME=$(SHELL_NAME)"
 	@echo ""
+
+build:
+	@bash scripts/build.sh
 
 install: $(BINDIR)/gsu
 	@echo "  ✓ gsu installed to $(BINDIR)/gsu"
@@ -58,13 +61,15 @@ completions: completions/gsu.zsh completions/gsu.bash completions/gsu.fish
 
 lint:
 	@command -v shellcheck >/dev/null 2>&1 || { echo "shellcheck not found. Install shellcheck via your OS package manager."; exit 1; }
-	shellcheck -s bash gsu install.sh uninstall.sh tests/credential.sh
+	shellcheck -s bash gsu install.sh uninstall.sh tests/*.sh scripts/build.sh
 	@echo "  ✓ Lint passed"
 
 test: install
 	@echo ""
 	@echo "  Running smoke tests..."
+	@bash scripts/build.sh --check
 	@bash tests/credential.sh
+	@bash tests/auto.sh
 	@$(BINDIR)/gsu version >/dev/null && echo "  ✓ gsu version" || echo "  ✗ gsu version FAILED"
 	@$(BINDIR)/gsu help >/dev/null && echo "  ✓ gsu help" || echo "  ✗ gsu help FAILED"
 	@$(BINDIR)/gsu list 2>/dev/null; echo "  ✓ gsu list (exit $$?)"
